@@ -165,7 +165,8 @@ internal class IosConfigurationParser(
     }
 
     // NSDictionary helpers
-    private fun NSDictionary.hasKey(key: String): Boolean = this.objectForKey(key) != null
+    // A JSON null is deserialized as NSNull, which is treated like a missing key.
+    private fun NSDictionary.hasKey(key: String): Boolean = opt(key) != null
 
     private fun NSDictionary.opt(key: String): Any? {
         val v = this.objectForKey(key)

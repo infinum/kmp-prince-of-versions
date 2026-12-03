@@ -35,7 +35,8 @@ internal class JvmConfigurationParser(private val requirementsProcessor: Require
         val rootMeta = data.optJSONObject(META)?.let { jsonObjectToMap(it) } ?: emptyMap()
 
         val jvmKey = when {
-            data.has(JVM_KEY) -> JVM_KEY
+            // JSON null is treated like a missing key, matching the Android and iOS parsers.
+            !data.isNull(JVM_KEY) -> JVM_KEY
             else -> error("Config resource does not contain jvm key")
         }
 
@@ -51,6 +52,8 @@ internal class JvmConfigurationParser(private val requirementsProcessor: Require
         rootMeta: Map<String, String>,
     ): PrinceOfVersionsConfig {
         for (i in 0 until jvm.length()) {
+            // JSON null entries are skipped like missing values; other non-object entries still fail.
+            if (jvm.isNull(i)) continue
             val update = jvm.getJSONObject(i)
             val parsedData = parseJsonUpdate(update)
 

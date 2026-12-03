@@ -321,6 +321,91 @@ class JvmConfigurationParserTest {
     }
 
     @Test
+    fun nullJvmKeyIsTreatedAsMissing() {
+        val json = """
+            {
+                "jvm": null,
+                "android": { "required_version": 123 }
+            }
+        """.trimIndent()
+        val exception = assertFailsWith<IllegalStateException> {
+            parser.parse(json)
+        }
+        assertEquals("Config resource does not contain jvm key", exception.message)
+    }
+
+    @Test
+    fun nullArrayElementsAreSkipped() {
+        val json = """
+            {
+                "jvm": [
+                    null,
+                    { "required_version": "1.2.3", "last_version_available": "2.4.5" }
+                ]
+            }
+        """.trimIndent()
+        val config = parser.parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = "2.4.5",
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun nonObjectNonNullArrayElementStillFails() {
+        val json = """{ "jvm": [ "not an object", { "required_version": "1.2.3" } ] }"""
+        assertFailsWith<JSONException> {
+            parser.parse(json)
+        }
+    }
+
+    @Test
+    fun nullRequirementValueIsDroppedAndUpdateIsNotSkipped() {
+        val json = """
+            {
+                "jvm": {
+                    "required_version": "1.2.3",
+                    "requirements": { "required_jvm_version": null }
+                }
+            }
+        """.trimIndent()
+        val config = parser.parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun mixedNullAndValidRequirementsKeepOnlyValidOne() {
+        val json = """
+            {
+                "jvm": {
+                    "required_version": "1.2.3",
+                    "requirements": { "required_jvm_version": 8, "custom_requirement": null }
+                }
+            }
+        """.trimIndent()
+        val config = parser.parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = mapOf("required_jvm_version" to "8")
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
     fun checkRequirementsNotSatisfiedInArrayThrowsException() {
         val checker = MockJvmVersionRequirementChecker(7) // JVM 7 - doesn't satisfy JVM 8 or 11 requirements
         val requirements: Map<String, RequirementChecker> = mapOf(JvmVersionRequirementChecker.KEY to checker)
