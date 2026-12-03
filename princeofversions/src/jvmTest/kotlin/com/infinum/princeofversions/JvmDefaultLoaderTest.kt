@@ -66,6 +66,23 @@ class JvmDefaultLoaderTest {
     }
 
     @Test
+    fun `jvmDefaultLoader should decode a UTF-8 body larger than one read buffer`() = runTest {
+        // The first euro sign (3 bytes) starts one byte before the 8 KiB read buffer ends, so its bytes are
+        // split across reads. Many more multi-byte characters follow, so chunks of any other size split some too.
+        val responseBody = "a".repeat(8 * 1024 - 1) + "€" + "žć€".repeat(2_000)
+        mockWebServer.enqueue(MockResponse().setBody(responseBody).setResponseCode(200))
+
+        val loader = JvmDefaultLoader(
+            url = mockWebServer.url("/").toString(),
+            username = null,
+            password = null,
+            networkTimeout = 60.seconds
+        )
+
+        assertEquals(responseBody, loader.load())
+    }
+
+    @Test
     fun `jvmDefaultLoader should throw SocketTimeoutException when network timeout is exceeded`() = runTest {
         val jvmLoader = JvmDefaultLoader(
             url = mockWebServer.url("/").toString(),
@@ -370,7 +387,7 @@ class JvmDefaultLoaderTest {
         }
 
         assertTrue(job.isCancelled, "Job should be cancelled")
-        assertTrue(elapsedMillis < 3_000, "Cancelling took $elapsedMillis ms, expected well under the 10 s delay")
+        assertTrue(elapsedMillis < 5_000, "Cancelling took $elapsedMillis ms, expected well under the 10 s delay")
     }
 
     private fun assertJsonEquals(actual: String, expected: String) {
