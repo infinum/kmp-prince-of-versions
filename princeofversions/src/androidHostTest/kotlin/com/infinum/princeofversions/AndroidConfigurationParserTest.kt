@@ -342,6 +342,88 @@ class AndroidConfigurationParserTest {
         }
     }
 
+    @Test
+    fun nullAndroid2KeyFallsBackToAndroidKey() {
+        val config = parser.parse(ResourceUtils.readFromFile("valid_update_android2_null_with_android.json"))
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = 123L,
+            optionalVersion = 245L,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun nullAndroid2AndAndroidFails() {
+        val exception = assertFailsWith<IllegalStateException> {
+            parser.parse(ResourceUtils.readFromFile("invalid_update_android2_null_android_null.json"))
+        }
+        assertEquals("Config resource does not contain android key", exception.message)
+    }
+
+    @Test
+    fun nullRequirementValueIsDroppedAndUpdateIsNotSkipped() {
+        val config = parser.parse(ResourceUtils.readFromFile("valid_update_requirement_null.json"))
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = 123L,
+            optionalVersion = 245L,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun mixedNullAndValidRequirementsKeepOnlyValidOne() {
+        val config = parser.parse(ResourceUtils.readFromFile("valid_update_requirements_mixed_null.json"))
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = 123L,
+            optionalVersion = 245L,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = mapOf("required_os_version" to "13")
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun nullAndroid2KeyFallsBackToAndroidArray() {
+        val json = """
+            {
+                "android2": null,
+                "android": [
+                    { "required_version": 123, "last_version_available": 245 }
+                ]
+            }
+        """.trimIndent()
+        val config = parser.parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = 123L,
+            optionalVersion = 245L,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun nonObjectArrayElementsFail() {
+        // Like native Prince of Versions, every array entry must be an object; JSON null entries are not skipped.
+        listOf(
+            """{ "android2": [ null, { "required_version": 123 } ] }""",
+            """{ "android2": [ null ] }""",
+            """{ "android2": [ "not an object", { "required_version": 123 } ] }""",
+        ).forEach { json ->
+            assertFailsWith<JSONException>(json) {
+                parser.parse(json)
+            }
+        }
+    }
+
     private class MockSystemVersionRequirementChecker(
         private val deviceSdkVersion: Int
     ) : RequirementChecker {

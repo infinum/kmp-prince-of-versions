@@ -275,6 +275,126 @@ class IosConfigurationParserTest {
         assertEquals(mapOf("k1" to "v1", "k2" to "v2"), config.metadata)
     }
 
+    // -------------------- JSON null handling --------------------
+
+    @Test
+    fun ios2_null_falls_back_to_ios_key() {
+        val json = """
+            {
+              "ios2": null,
+              "ios": { "minimum_version": "1.2.3",
+                       "latest_version": { "version": "2.4.5", "notification_type": "ALWAYS" } }
+            }
+        """.trimIndent()
+
+        val config = parser().parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = "2.4.5",
+            optionalNotificationType = NotificationType.ALWAYS,
+            metadata = emptyMap(),
+            requirements = emptyMap(),
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun ios2_null_and_ios_null_is_treated_as_missing() {
+        val json = """{ "ios2": null, "ios": null }"""
+        val exception = assertFailsWith<ConfigurationException> {
+            parser().parse(json)
+        }
+        assertEquals("Config resource does not contain ios key", exception.message)
+    }
+
+    @Test
+    fun ios2_null_falls_back_to_ios_array() {
+        val json = """
+            {
+              "ios2": null,
+              "ios": [ { "required_version": "1.2.3", "last_version_available": "2.4.5" } ]
+            }
+        """.trimIndent()
+
+        val config = parser().parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = "2.4.5",
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap(),
+        )
+        assertEquals(expected, config)
+    }
+
+    // iOS-only leniency (pre-existing): the iOS parser skips any non-dictionary array entry, including null.
+    // The Android and JVM parsers throw instead, like native Android Prince of Versions.
+    @Test
+    fun ios2_array_null_elements_are_skipped_on_ios_only() {
+        val json = """
+            {
+              "ios2": [
+                null,
+                { "required_version": "1.2.3", "last_version_available": "2.4.5" }
+              ]
+            }
+        """.trimIndent()
+
+        val config = parser().parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = "2.4.5",
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap(),
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun ios2_null_requirement_value_is_dropped_and_update_is_not_skipped() {
+        val json = """
+            {
+              "ios2": {
+                "required_version": "1.2.3",
+                "requirements": { "required_os_version": null }
+              }
+            }
+        """.trimIndent()
+
+        val config = parser().parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap(),
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun ios2_mixed_null_and_valid_requirements_keep_only_valid_one() {
+        val json = """
+            {
+              "ios2": {
+                "required_version": "1.2.3",
+                "requirements": { "required_os_version": "13", "custom_requirement": null }
+              }
+            }
+        """.trimIndent()
+
+        val config = parser().parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = mapOf("required_os_version" to "13"),
+        )
+        assertEquals(expected, config)
+    }
+
     // -------------------- helpers --------------------
 
     private object AlwaysTrueRequirementChecker : RequirementChecker {
