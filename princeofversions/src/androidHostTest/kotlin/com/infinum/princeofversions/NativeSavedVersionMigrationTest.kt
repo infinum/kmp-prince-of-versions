@@ -40,6 +40,7 @@ class NativeSavedVersionMigrationTest {
     fun `value larger than Int is imported`() = runTest {
         val (migration, _) = migrationOf(nativeValue("9999999999"))
 
+        assertTrue(migration.shouldMigrate(emptyPreferences()))
         assertEquals(9_999_999_999L, migration.migrate(emptyPreferences())[LAST_NOTIFIED_VERSION_KEY])
     }
 
@@ -48,7 +49,7 @@ class NativeSavedVersionMigrationTest {
         listOf("null", "abc", "", " ", "4.2", "9999999999999999999999").forEach { raw ->
             val (migration, _) = migrationOf(nativeValue(raw))
 
-            migration.shouldMigrate(emptyPreferences())
+            assertFalse(migration.shouldMigrate(emptyPreferences()), "'$raw' should not trigger a migration")
             val migrated = migration.migrate(emptyPreferences())
 
             assertNull(migrated[LAST_NOTIFIED_VERSION_KEY], "'$raw' should not be imported")
@@ -68,8 +69,9 @@ class NativeSavedVersionMigrationTest {
         val (intMigration, _) = migrationOf(nativeValue(7))
         val (boolMigration, _) = migrationOf(nativeValue(true))
 
+        assertTrue(intMigration.shouldMigrate(emptyPreferences()))
         assertEquals(7L, intMigration.migrate(emptyPreferences())[LAST_NOTIFIED_VERSION_KEY])
-        boolMigration.shouldMigrate(emptyPreferences())
+        assertFalse(boolMigration.shouldMigrate(emptyPreferences()))
         assertNull(boolMigration.migrate(emptyPreferences())[LAST_NOTIFIED_VERSION_KEY])
     }
 
@@ -77,6 +79,7 @@ class NativeSavedVersionMigrationTest {
     fun `Long value is imported`() = runTest {
         val (migration, _) = migrationOf(nativeValue(123L))
 
+        assertTrue(migration.shouldMigrate(emptyPreferences()))
         assertEquals(123L, migration.migrate(emptyPreferences())[LAST_NOTIFIED_VERSION_KEY])
     }
 

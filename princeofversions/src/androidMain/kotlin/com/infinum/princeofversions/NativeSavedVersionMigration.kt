@@ -52,7 +52,8 @@ internal class NativeSavedVersionMigration(
     override suspend fun cleanUp() = Unit
 
     private fun readNativeVersion(): Long? = try {
-        // Read the raw value: getString would throw ClassCastException if the type is not a String.
+        // Read the raw value: getString would throw ClassCastException if the type is not a String. The native
+        // library only wrote Strings, but Int and Long cost nothing to accept if an app wrote the key itself.
         when (val value = sharedPreferencesProvider().all[LAST_NOTIFIED_VERSION_KEY_NAME]) {
             is String -> value.toLongOrNull()
             is Int -> value.toLong()

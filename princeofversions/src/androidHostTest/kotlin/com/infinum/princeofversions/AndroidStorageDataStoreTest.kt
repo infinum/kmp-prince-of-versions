@@ -8,8 +8,9 @@ import androidx.datastore.preferences.core.emptyPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Rule
@@ -22,8 +23,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /**
- * Tests that the DataStore wiring from [AndroidStorage.kt] (migrations and corruption handler) works end to end
- * on a real DataStore file, against a fake native SharedPreferences source.
+ * Tests the DataStore building blocks that `AndroidStorage.kt` uses ([nativeSavedVersionMigrations] and
+ * [preferencesCorruptionHandler]) end to end on a real DataStore file, against a fake native SharedPreferences
+ * source.
+ *
+ * The private `Context.dataStore` delegate itself is not covered: it needs a real `Context`, and these are plain
+ * JVM tests. A change to its file name or to the parts it passes in would not be caught here.
  */
 @RunWith(JUnit4::class)
 class AndroidStorageDataStoreTest {
@@ -36,7 +41,10 @@ class AndroidStorageDataStoreTest {
     private fun newScope(): CoroutineScope =
         CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scopes += it }
 
-    /** DataStore forbids two active instances on one file, so tests cancel a scope before reusing the file. */
+    /**
+     * DataStore forbids two active instances on one file, and only releases it once its scope's job has completed,
+     * so tests cancel the scope and join its job before reusing the file.
+     */
     private fun newDataStore(file: File, scope: CoroutineScope, nativeValue: Any?): DataStore<Preferences> {
         val prefs = FakeSharedPreferences(
             if (nativeValue == null) emptyMap() else mapOf(LAST_NOTIFIED_VERSION_KEY_NAME to nativeValue),
@@ -52,8 +60,8 @@ class AndroidStorageDataStoreTest {
     private fun tempFile() = File(temporaryFolder.newFolder(), "$FILE_NAME.preferences_pb")
 
     @After
-    fun tearDown() {
-        scopes.forEach { it.cancel() }
+    fun tearDown() = runBlocking {
+        scopes.forEach { it.coroutineContext.job.cancelAndJoin() }
     }
 
     @Test
@@ -65,7 +73,7 @@ class AndroidStorageDataStoreTest {
         assertEquals(42L, first.data.first()[LAST_NOTIFIED_VERSION_KEY])
 
         first.edit { it[LAST_NOTIFIED_VERSION_KEY] = 100L }
-        firstScope.cancel()
+        firstScope.coroutineContext.job.cancelAndJoin()
 
         val second = newDataStore(file, newScope(), nativeValue = "42")
         assertEquals(100L, second.data.first()[LAST_NOTIFIED_VERSION_KEY])
@@ -98,5 +106,13 @@ class AndroidStorageDataStoreTest {
 
         AndroidStorage { dataStore }.saveVersion(7L)
         assertEquals(7L, AndroidStorage { dataStore }.getLastSavedVersion())
+    }
+
+    @Test
+    fun `native version is imported again after a corrupt DataStore file is reset`() = runBlocking {
+        val file = tempFile().apply { writeBytes(ByteArray(64) { 0x7F }) }
+        val dataStore = newDataStore(file, newScope(), nativeValue = "42")
+
+        assertEquals(42L, AndroidStorage { dataStore }.getLastSavedVersion())
     }
 }

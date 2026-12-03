@@ -35,6 +35,10 @@ public typealias Storage = BaseStorage<Long>
 /**
  * Replaces a corrupt DataStore file with empty preferences. Without it a corrupt file would make every read, and
  * with it every update check, fail until the app data is cleared. The cost is that the saved version is lost.
+ *
+ * DataStore is then empty again, so [NativeSavedVersionMigration] re-imports the native library's value if its
+ * file still holds one. That value can be older than the lost one, so the user may be notified again about an
+ * update they already saw.
  */
 internal val preferencesCorruptionHandler: ReplaceFileCorruptionHandler<Preferences> =
     ReplaceFileCorruptionHandler { emptyPreferences() }
