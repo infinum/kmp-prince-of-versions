@@ -52,8 +52,6 @@ internal class JvmConfigurationParser(private val requirementsProcessor: Require
         rootMeta: Map<String, String>,
     ): PrinceOfVersionsConfig {
         for (i in 0 until jvm.length()) {
-            // JSON null entries are skipped like missing values; other non-object entries still fail.
-            if (jvm.isNull(i)) continue
             val update = jvm.getJSONObject(i)
             val parsedData = parseJsonUpdate(update)
 

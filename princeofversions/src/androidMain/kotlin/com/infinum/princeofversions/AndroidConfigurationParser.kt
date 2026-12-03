@@ -60,8 +60,6 @@ internal class AndroidConfigurationParser(
         rootMeta: Map<String, String?>,
     ): PrinceOfVersionsConfig {
         for (i in 0 until android.length()) {
-            // JSON null entries are skipped like missing values; other non-object entries still fail.
-            if (android.isNull(i)) continue
             val update = android.getJSONObject(i)
             val parsedData = parseJsonUpdate(update)
 
@@ -166,12 +164,8 @@ internal class AndroidConfigurationParser(
     }
 
     /**
-     * Converts a JSON object (used for `meta`) to a map.
-     *
-     * Unlike [parseRequirements], JSON null values are kept as null entries on purpose: metadata is opaque
-     * pass-through data for the app, so `"key": null` is a meaningful "key present, no value" signal that
-     * consumers can read, whereas a null requirement carries no constraint and is dropped.
-     * (The JVM and iOS parsers drop null metadata values instead.)
+     * Converts a JSON object (used for `meta`) to a map. JSON null values are kept as null entries,
+     * matching native Prince of Versions behaviour.
      */
     internal fun jsonObjectToMap(jsonObject: JSONObject?): Map<String, String?> {
         val map = mutableMapOf<String, String?>()

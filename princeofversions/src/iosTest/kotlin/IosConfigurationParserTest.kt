@@ -327,8 +327,10 @@ class IosConfigurationParserTest {
         assertEquals(expected, config)
     }
 
+    // iOS-only leniency (pre-existing): the iOS parser skips any non-dictionary array entry, including null.
+    // The Android and JVM parsers throw instead, like native Android Prince of Versions.
     @Test
-    fun ios2_array_null_elements_are_skipped() {
+    fun ios2_array_null_elements_are_skipped_on_ios_only() {
         val json = """
             {
               "ios2": [

@@ -335,31 +335,16 @@ class JvmConfigurationParserTest {
     }
 
     @Test
-    fun nullArrayElementsAreSkipped() {
-        val json = """
-            {
-                "jvm": [
-                    null,
-                    { "required_version": "1.2.3", "last_version_available": "2.4.5" }
-                ]
+    fun nonObjectArrayElementsFail() {
+        // Like the Android parser, every array entry must be an object; JSON null entries are not skipped.
+        listOf(
+            """{ "jvm": [ null, { "required_version": "1.2.3" } ] }""",
+            """{ "jvm": [ null ] }""",
+            """{ "jvm": [ "not an object", { "required_version": "1.2.3" } ] }""",
+        ).forEach { json ->
+            assertFailsWith<JSONException>(json) {
+                parser.parse(json)
             }
-        """.trimIndent()
-        val config = parser.parse(json)
-        val expected = PrinceOfVersionsConfig(
-            mandatoryVersion = "1.2.3",
-            optionalVersion = "2.4.5",
-            optionalNotificationType = NotificationType.ONCE,
-            metadata = emptyMap(),
-            requirements = emptyMap()
-        )
-        assertEquals(expected, config)
-    }
-
-    @Test
-    fun nonObjectNonNullArrayElementStillFails() {
-        val json = """{ "jvm": [ "not an object", { "required_version": "1.2.3" } ] }"""
-        assertFailsWith<JSONException> {
-            parser.parse(json)
         }
     }
 

@@ -48,8 +48,8 @@ internal class IosConfigurationParser(
         val rootMeta = data.optDict(META)?.toStringMap() ?: emptyMap()
 
         val iosKey = when {
-            data.hasKey(IOS2_KEY) -> IOS2_KEY
-            data.hasKey(IOS_KEY) -> IOS_KEY
+            data.hasNonNull(IOS2_KEY) -> IOS2_KEY
+            data.hasNonNull(IOS_KEY) -> IOS_KEY
             else -> throw ConfigurationException("Config resource does not contain ios key")
         }
 
@@ -166,7 +166,7 @@ internal class IosConfigurationParser(
 
     // NSDictionary helpers
     // A JSON null is deserialized as NSNull, which is treated like a missing key.
-    private fun NSDictionary.hasKey(key: String): Boolean = opt(key) != null
+    private fun NSDictionary.hasNonNull(key: String): Boolean = opt(key) != null
 
     private fun NSDictionary.opt(key: String): Any? {
         val v = this.objectForKey(key)
