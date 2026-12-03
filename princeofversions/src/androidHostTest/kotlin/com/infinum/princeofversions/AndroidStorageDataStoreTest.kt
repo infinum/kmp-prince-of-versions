@@ -27,8 +27,7 @@ import kotlin.test.assertNull
  * [preferencesCorruptionHandler]) end to end on a real DataStore file, against a fake native SharedPreferences
  * source.
  *
- * The private `Context.dataStore` delegate itself is not covered: it needs a real `Context`, and these are plain
- * JVM tests. A change to its file name or to the parts it passes in would not be caught here.
+ * The private `Context.dataStore` delegate that puts these together is covered by [AndroidStorageContextTest].
  */
 @RunWith(JUnit4::class)
 class AndroidStorageDataStoreTest {
