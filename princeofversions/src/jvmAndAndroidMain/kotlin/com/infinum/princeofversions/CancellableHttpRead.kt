@@ -46,18 +46,25 @@ private val readerScope = CoroutineScope(SupervisorJob() + httpDispatcher)
  * - **Receiving the body, while bytes keep arriving:** the read stops at the next chunk.
  * - **Receiving the body, while the server sends nothing:** the JDK's `HttpURLConnection` (JVM, and the
  *   Android host tests) can't close the stream while a read is blocked on it, so `disconnect()` waits for that
- *   read. The read ends when more bytes arrive or the read timeout expires. If little of the body is left, the
- *   JDK may then keep the socket a while longer to drain it for reuse. On Android devices,
- *   `HttpURLConnection` is backed by OkHttp, whose `disconnect()` is expected to close the socket at once.
- *   That has not been verified on a device.
+ *   read. The read ends when more bytes arrive or the read timeout expires.
+ * - **Small bodies on the JDK:** once the read stops early, the JDK's `HttpURLConnection` doesn't close the socket
+ *   if the response's `Content-Length` is at most 512 KB (its `http.KeepAlive.remainingData` default). It hands
+ *   the socket to its own keep-alive cleaner thread, which reads the rest of the body so the connection can be
+ *   reused, and the socket stays open until the body ends or a read times out. No [httpDispatcher] thread is
+ *   held. There is no public API to skip this, and larger bodies close the socket at once.
+ * - **On Android devices,** `HttpURLConnection` is backed by OkHttp, whose `disconnect()` is expected to close the
+ *   socket at once in the body cases above. That has not been verified on a device.
  * - **DNS lookup and TCP connect:** `disconnect()` does nothing until the connection is established, so the
- *   read goes on until it is, or until the connect timeout expires.
+ *   connect goes on until it is, or until the connect timeout expires. The read then checks for cancellation
+ *   and doesn't send the request. A cancellation in the short gap between that check and `inputStream` sending
+ *   the request can still let the request go out.
  */
 internal suspend fun HttpURLConnection.readTextAndDisconnect(): String = suspendCancellableCoroutine { continuation ->
     readerScope.launch {
         val result = runCatching {
-            // `disconnect()` does nothing until the connection is established, so a cancellation that arrived
-            // while connecting is only noticed by checking again after `inputStream` returns, then per chunk.
+            // `disconnect()` does nothing until the connection is established, so a cancellation that arrives while
+            // connecting is missed. Connecting first and checking again skips sending a request nobody waits for.
+            if (continuation.isActive) connect()
             if (continuation.isActive) inputStream.use { it.readTextWhile { continuation.isActive } } else ""
         }
         // Resume even if disconnecting fails, so the caller is never left suspended.

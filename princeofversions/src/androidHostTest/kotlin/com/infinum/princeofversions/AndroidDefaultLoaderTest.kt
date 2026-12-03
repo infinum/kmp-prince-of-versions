@@ -1,7 +1,9 @@
 package com.infinum.princeofversions
 
 import com.infinum.princeofversions.util.ResourceUtils
+import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.Socket
@@ -12,6 +14,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlin.system.measureTimeMillis
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -304,6 +308,42 @@ class AndroidDefaultLoaderTest {
     }
 
     @Test
+    fun `readTextAndDisconnect should not connect when the caller is already cancelled`() {
+        val connection = BlockingConnectConnection()
+        connection.releaseConnect.countDown()
+
+        runBlocking {
+            val job = launch {
+                cancel()
+                connection.readTextAndDisconnect()
+            }
+            withTimeout(5.seconds) { job.join() }
+            assertTrue(job.isCancelled, "Job should be cancelled")
+        }
+
+        // The read disconnects when it ends, as does the cancellation handler.
+        assertTrue(connection.disconnects.await(5, TimeUnit.SECONDS), "The read should end and disconnect")
+        assertEquals(1, connection.connectStarted.count, "No connection should be opened once the caller is cancelled")
+    }
+
+    @Test
+    fun `readTextAndDisconnect should not send the request when cancelled while connecting`() {
+        val connection = BlockingConnectConnection()
+        runBlocking {
+            val job = async(Dispatchers.Default) { connection.readTextAndDisconnect() }
+            assertTrue(connection.connectStarted.await(5, TimeUnit.SECONDS), "The read should start connecting")
+
+            // `disconnect()` can't abort a connect, but the caller is released while the connect is still running.
+            assertCancelledPromptly(job)
+        }
+        connection.releaseConnect.countDown()
+
+        // The read disconnects when it ends, after the cancellation handler has.
+        assertTrue(connection.disconnects.await(5, TimeUnit.SECONDS), "The read should end and disconnect")
+        assertFalse(connection.requestSent, "No request should be sent once the caller is cancelled")
+    }
+
+    @Test
     fun `androidDefaultLoader should release the caller promptly when cancelled while waiting for response headers`() {
         assertCancelledPromptly(MockResponse().setResponseCode(200).setHeadersDelay(10, TimeUnit.SECONDS))
     }
@@ -416,6 +456,55 @@ class AndroidDefaultLoaderTest {
     }
 
     @Test
+    fun `androidDefaultLoader should release the caller promptly when cancelled while a small keep-alive body is arriving`() {
+        ServerSocket(0).use { server ->
+            server.soTimeout = 5_000
+            runBlocking {
+                val loader = AndroidDefaultLoader(
+                    url = "http://localhost:${server.localPort}/",
+                    username = null,
+                    password = null,
+                    networkTimeout = 60.seconds,
+                )
+                val job = async(Dispatchers.Default) { loader.load() }
+
+                withContext(Dispatchers.IO) {
+                    server.accept().use { socket ->
+                        readRequestHead(socket)
+                        // A body this small makes the JDK keep the connection alive: when the read stops early, its
+                        // cleaner thread reads the rest of the body instead of closing the socket. Keep trickling it in,
+                        // so the body is still arriving when the caller is cancelled.
+                        val output = socket.getOutputStream()
+                        output.write("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n".encodeToByteArray())
+                        output.flush()
+                        val bytesSent = CountDownLatch(TRICKLE_STEPS_BEFORE_CANCEL)
+                        val trickling = AtomicBoolean(true)
+                        val trickler = thread {
+                            try {
+                                while (trickling.get()) {
+                                    output.write('x'.code)
+                                    output.flush()
+                                    bytesSent.countDown()
+                                    Thread.sleep(TRICKLE_INTERVAL_MILLIS.toLong())
+                                }
+                            } catch (_: IOException) {
+                                // The client closed the connection.
+                            }
+                        }
+                        try {
+                            assertTrue(bytesSent.await(5, TimeUnit.SECONDS), "The body should start arriving")
+                            assertCancelledPromptly(job)
+                        } finally {
+                            trickling.set(false)
+                            trickler.join(5_000)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun `androidDefaultLoader should release the caller at once and close the connection by the read timeout when the body stalls`() {
         ServerSocket(0).use { server ->
             server.soTimeout = 5_000
@@ -462,11 +551,19 @@ class AndroidDefaultLoaderTest {
         mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
         val release = CountDownLatch(1)
         val busyScope = CoroutineScope(Dispatchers.IO)
+        // Dispatchers.IO runs at most this many blocking tasks at once.
+        val ioParallelism = System.getProperty("kotlinx.coroutines.io.parallelism")?.toInt()
+            ?: maxOf(64, Runtime.getRuntime().availableProcessors())
+        val started = CountDownLatch(ioParallelism)
         try {
-            // More blocking tasks than Dispatchers.IO has threads, so none is free for the load.
-            repeat(maxOf(64, Runtime.getRuntime().availableProcessors()) * 2) {
-                busyScope.launch { release.await() }
+            // Take every Dispatchers.IO thread, and wait until they are all taken, so none is free for the load.
+            repeat(ioParallelism) {
+                busyScope.launch {
+                    started.countDown()
+                    release.await()
+                }
             }
+            assertTrue(started.await(10, TimeUnit.SECONDS), "Every Dispatchers.IO thread should be busy before the load")
             runBlocking {
                 val loader = AndroidDefaultLoader(
                     url = mockWebServer.url("/").toString(),
@@ -558,6 +655,36 @@ class AndroidDefaultLoaderTest {
                 threads += Thread.currentThread()
                 return mapOf("X-Probe" to "1").entries
             }
+    }
+
+    /**
+     * A connection whose connect blocks until [releaseConnect] opens. It records whether the request was sent,
+     * which `getInputStream()` does, and counts disconnects.
+     */
+    private class BlockingConnectConnection : HttpURLConnection(URI("http://localhost/").toURL()) {
+        val connectStarted = CountDownLatch(1)
+        val releaseConnect = CountDownLatch(1)
+        val disconnects = CountDownLatch(2)
+
+        @Volatile
+        var requestSent = false
+
+        override fun connect() {
+            if (connected) return
+            connectStarted.countDown()
+            releaseConnect.await(5, TimeUnit.SECONDS)
+            connected = true
+        }
+
+        override fun getInputStream(): InputStream {
+            connect()
+            requestSent = true
+            return ByteArrayInputStream("ok".encodeToByteArray())
+        }
+
+        override fun disconnect() = disconnects.countDown()
+
+        override fun usingProxy(): Boolean = false
     }
 
     private companion object {
