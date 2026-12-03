@@ -23,7 +23,7 @@ KMP Prince of Versions is an Infinum Kotlin Multiplatform **library** (Maven Cen
   - `./gradlew :princeofversions:assembleAndroidMain :androidApp:assembleDebug :desktopApp:compileKotlin`
   - macOS only: `./gradlew :princeofversions:iosSimulatorArm64Test`, then `xcodebuild test -project iosApp/iosApp.xcodeproj -scheme iosApp -only-testing:iosAppTests` on an iPhone simulator, then a build of the iOS sample.
 - Faster per-target tests: `:princeofversions:jvmTest`, `:princeofversions:testAndroidHostTest`, `:princeofversions:iosSimulatorArm64Test`.
-- detekt only reports; it does not autocorrect. Config: `config/detekt.yml` with `maxIssues: 0`. It checks only the `*Main` source sets, not tests.
+- The Gradle detekt task doesn't enable autoCorrect (the `autoCorrect: true` entries in the config have no effect), so fix issues by hand. Config: `config/detekt.yml` with `maxIssues: 0`. It checks only the `*Main` source sets, not tests.
 - The Xcode project's build phase runs `./gradlew :princeofversions:embedAndSignAppleFrameworkForXcode`, so building `iosApp` from Xcode or `xcodebuild` also rebuilds the Kotlin framework.
 
 ## Library structure
@@ -64,6 +64,7 @@ Keep the JVM and Android public API usable from Java where practical (avoid Java
 - Tests:
   - `kotlin.test` and `kotlinx-coroutines-test` everywhere.
   - JVM and Android host tests use JUnit 4 (`@RunWith(JUnit4::class)` where needed) and OkHttp `MockWebServer` for loader tests. There is no Robolectric.
+  - Android's built-in `org.json` is only a stub in host tests, so `androidHostTest` depends on the real `org.json` library (`libs.json`). Keep that dependency for any test that parses JSON.
   - Shared fakes live in `commonTest/.../mocks`. Reuse them before writing new ones.
   - JSON fixtures are in `jvmTest/resources` and `androidHostTest/resources`.
 - The library version appears in three places that must stay in sync:
