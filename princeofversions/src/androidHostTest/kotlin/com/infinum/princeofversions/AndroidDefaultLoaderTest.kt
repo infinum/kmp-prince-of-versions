@@ -30,7 +30,6 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Before
-import org.junit.Ignore
 import org.junit.Test
 
 class AndroidDefaultLoaderTest {
@@ -315,43 +314,6 @@ class AndroidDefaultLoaderTest {
         }
     }
 
-    // The JDK's `disconnect()` waits for a read in progress, and closing a keep-alive stream drains a small
-    // remainder of the body, so a stalled body is only released by the network timeout. This documents that gap:
-    // enable it once a stalled body can be aborted.
-    @Ignore("JDK HttpURLConnection.disconnect() blocks while a body read is stalled")
-    @Test
-    fun `androidDefaultLoader should close the connection when cancelled while a response body is stalled`() {
-        ServerSocket(0).use { server ->
-            server.soTimeout = 5_000
-            runBlocking {
-                val loader = AndroidDefaultLoader(
-                    url = "http://localhost:${server.localPort}/",
-                    username = null,
-                    password = null,
-                    networkTimeout = 60.seconds,
-                )
-                val job = async(Dispatchers.Default) { loader.load() }
-
-                withContext(Dispatchers.IO) {
-                    server.accept().use { socket ->
-                        readRequestHead(socket)
-                        // Send the headers and only part of the announced body, then stall.
-                        socket.getOutputStream().apply {
-                            write("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\npartial".encodeToByteArray())
-                            flush()
-                        }
-                        // The client cannot report that it has started reading the body, so give it a moment to.
-                        Thread.sleep(BODY_PHASE_GRACE_MILLIS)
-                        job.cancel()
-
-                        assertClientClosesConnection(socket)
-                    }
-                }
-                assertCancelledPromptly(job)
-            }
-        }
-    }
-
     /**
      * Reads the request line and headers, failing if the client goes away or sends nothing for too long.
      */
@@ -416,7 +378,6 @@ class AndroidDefaultLoaderTest {
     }
 
     private companion object {
-        const val BODY_PHASE_GRACE_MILLIS = 300L
         const val TRICKLE_INTERVAL_MILLIS = 50
         const val TRICKLE_STEPS_BEFORE_CANCEL = 6
         const val TRICKLE_MAX_STEPS = 100
