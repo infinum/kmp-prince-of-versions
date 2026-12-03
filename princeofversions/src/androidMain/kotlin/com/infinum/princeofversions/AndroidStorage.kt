@@ -2,8 +2,10 @@ package com.infinum.princeofversions
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
@@ -31,32 +33,41 @@ internal val LAST_NOTIFIED_VERSION_KEY = longPreferencesKey(LAST_NOTIFIED_VERSIO
 public typealias Storage = BaseStorage<Long>
 
 /**
+ * Replaces a corrupt DataStore file with empty preferences. Without it a corrupt file would make every read, and
+ * with it every update check, fail until the app data is cleared. The cost is that the saved version is lost.
+ */
+internal val preferencesCorruptionHandler: ReplaceFileCorruptionHandler<Preferences> =
+    ReplaceFileCorruptionHandler { emptyPreferences() }
+
+/**
  * A top-level property delegate to create a single instance of DataStore for the application.
  *
  * Apps moving from the native library keep their saved version through [NativeSavedVersionMigration].
  */
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
     name = FILE_NAME,
+    corruptionHandler = preferencesCorruptionHandler,
     produceMigrations = { context ->
-        listOf(
-            NativeSavedVersionMigration {
-                context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
-            },
-        )
+        nativeSavedVersionMigrations {
+            context.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+        }
     },
 )
 
 /**
  * An implementation of [Storage] that uses Jetpack DataStore for persistence.
  */
-internal class AndroidStorage(private val context: Context) : Storage {
+internal class AndroidStorage(private val dataStoreProvider: () -> DataStore<Preferences>) : Storage {
+
+    constructor(context: Context) : this({ context.dataStore })
+
     /**
      * Retrieves the last saved version from DataStore asynchronously.
      *
      * @return The last notified version code, or null if not set.
      */
     override suspend fun getLastSavedVersion(): Long? {
-        val preferences = context.dataStore.data.first()
+        val preferences = dataStoreProvider().data.first()
         return preferences[LAST_NOTIFIED_VERSION_KEY]
     }
 
@@ -66,7 +77,7 @@ internal class AndroidStorage(private val context: Context) : Storage {
      * @param version The version code to save.
      */
     override suspend fun saveVersion(version: Long) {
-        context.dataStore.edit { settings ->
+        dataStoreProvider().edit { settings ->
             settings[LAST_NOTIFIED_VERSION_KEY] = version
         }
     }

@@ -5,13 +5,24 @@ import androidx.datastore.core.DataMigration
 import androidx.datastore.preferences.core.Preferences
 
 /**
+ * The migrations applied to the DataStore that holds the last notified version.
+ *
+ * @param sharedPreferencesProvider Provides the native library's SharedPreferences.
+ */
+internal fun nativeSavedVersionMigrations(
+    sharedPreferencesProvider: () -> SharedPreferences,
+): List<DataMigration<Preferences>> = listOf(NativeSavedVersionMigration(sharedPreferencesProvider))
+
+/**
  * Imports the last notified version saved by the native Android library (4.x) into DataStore.
  *
  * The native library kept it as a String (`String.valueOf(version)`, so possibly the literal `"null"`) in the
  * SharedPreferences file [FILE_NAME], under the same key that DataStore uses here as a Long.
  *
  * The migration never throws. A failing migration would make every DataStore read fail, and with it every
- * update check, so anything unreadable is treated as if there were nothing to import.
+ * update check, so anything unreadable (a failing provider, an unexpected type, a value that is not a number)
+ * is silently treated as if there were nothing to import. This is on purpose. The library has no logging hook,
+ * so nothing is reported.
  *
  * @param sharedPreferencesProvider Provides the native library's SharedPreferences. It is only called while
  * DataStore has no saved version.
@@ -33,8 +44,10 @@ internal class NativeSavedVersionMigration(
     }
 
     /**
-     * Intentionally does nothing. The native SharedPreferences file and key are not deleted, because the Java
-     * module and native 4.x (for example through other libraries) still read them.
+     * Intentionally does nothing. The native SharedPreferences file and key are kept instead of deleted, so a
+     * downgrade or rollback to the native library, or any other reader of that file, does not lose the old
+     * state. After the import the native value is stale: this library only writes to DataStore, so the two are
+     * not kept in sync.
      */
     override suspend fun cleanUp() = Unit
 

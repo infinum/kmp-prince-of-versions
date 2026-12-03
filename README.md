@@ -182,6 +182,8 @@ when (result.status) {
 }
 ```
 
+Coming from the native Android library (4.x)? See the [Android migration notes](docs/ANDROID_MIGRATION_NOTES.md) for what happens to the last notified version.
+
 #### iOS
 
 In iOS, you'll need to create the instance in your iOS-specific code:
