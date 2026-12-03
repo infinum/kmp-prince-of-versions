@@ -5,6 +5,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.io.encoding.Base64
 import kotlin.time.Duration
+import kotlinx.coroutines.withContext
 
 /**
  * Represents a concrete loader that loads a resource from the network using a provided URL.
@@ -30,28 +31,28 @@ internal class AndroidDefaultLoader(
     private val networkTimeoutMilliseconds = networkTimeout.inWholeMilliseconds.toInt()
 
     @Throws(IoException::class)
-    override suspend fun load(): String {
-        try {
-            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = networkTimeoutMilliseconds
-                readTimeout = networkTimeoutMilliseconds
+    override suspend fun load(): String = try {
+        // Building the connection does no network I/O, but it runs on the HTTP pool too, so no part of the load
+        // runs on the caller's thread, which may be the main thread. The read runs in `readTextAndDisconnect`.
+        val connection = withContext(httpDispatcher) { openConnection() }
+        connection.readTextAndDisconnect()
+    } catch (e: IOException) {
+        throw IoException(message = e.message, cause = e)
+    }
 
-                headers.forEach { (name, value) -> setRequestProperty(name, value) }
+    /**
+     * Creates and configures the connection. It is only opened by the read, which also disconnects it.
+     */
+    private fun openConnection(): HttpURLConnection = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = networkTimeoutMilliseconds
+        readTimeout = networkTimeoutMilliseconds
 
-                // Applied after custom headers, so credentials take precedence over an `Authorization` entry.
-                if (username != null && password != null) {
-                    val auth = Base64.encode("$username:$password".encodeToByteArray())
-                    setRequestProperty("Authorization", "Basic $auth")
-                }
-            }
+        headers.forEach { (name, value) -> setRequestProperty(name, value) }
 
-            try {
-                return connection.inputStream.bufferedReader().use { it.readText() }
-            } finally {
-                connection.disconnect()
-            }
-        } catch (e: IOException) {
-            throw IoException(message = e.message, cause = e)
+        // Applied after custom headers, so credentials take precedence over an `Authorization` entry.
+        if (username != null && password != null) {
+            val auth = Base64.encode("$username:$password".encodeToByteArray())
+            setRequestProperty("Authorization", "Basic $auth")
         }
     }
 }
