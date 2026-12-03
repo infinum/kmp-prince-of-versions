@@ -43,8 +43,8 @@ internal class AndroidConfigurationParser(
         val rootMeta = data.optJSONObject(META)?.let { jsonObjectToMap(it) } ?: emptyMap()
 
         val androidKey = when {
-            data.has(ANDROID_KEY) -> ANDROID_KEY
-            data.has(ANDROID_FALLBACK_KEY) -> ANDROID_FALLBACK_KEY
+            !data.isNull(ANDROID_KEY) -> ANDROID_KEY
+            !data.isNull(ANDROID_FALLBACK_KEY) -> ANDROID_FALLBACK_KEY
             else -> error("Config resource does not contain android key")
         }
 
@@ -155,7 +155,10 @@ internal class AndroidConfigurationParser(
     private fun parseRequirements(requirementsJson: JSONObject): Map<String, String?> {
         val requirements = mutableMapOf<String, String?>()
         for (key in requirementsJson.keys()) {
-            requirements[key] = if (requirementsJson.isNull(key)) null else requirementsJson[key].toString()
+            // JSON null requirements are dropped, matching native Prince of Versions behaviour.
+            if (!requirementsJson.isNull(key)) {
+                requirements[key] = requirementsJson[key].toString()
+            }
         }
         return requirements
     }

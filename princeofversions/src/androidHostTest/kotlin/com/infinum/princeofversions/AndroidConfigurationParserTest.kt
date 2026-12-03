@@ -9,6 +9,7 @@ import org.junit.runner.RunWith
 import org.junit.runners.JUnit4
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @RunWith(JUnit4::class)
@@ -339,6 +340,71 @@ class AndroidConfigurationParserTest {
         // JSON requires SDK 13 and 21, neither is satisfied
         assertFailsWith<RequirementsNotSatisfiedException> {
             parser.parse(ResourceUtils.readFromFile("valid_update_full_array_with_requirements.json"))
+        }
+    }
+
+    @Test
+    fun nullAndroid2KeyFallsBackToAndroidKey() {
+        val config = parser.parse(ResourceUtils.readFromFile("valid_update_android2_null_with_android.json"))
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = 123L,
+            optionalVersion = 245L,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun nullAndroid2WithoutAndroidFails() {
+        val exception = assertFailsWith<IllegalStateException> {
+            parser.parse(ResourceUtils.readFromFile("invalid_update_android2_null_no_android.json"))
+        }
+        assertEquals("Config resource does not contain android key", exception.message)
+    }
+
+    @Test
+    fun nullAndroid2AndAndroidFails() {
+        val exception = assertFailsWith<IllegalStateException> {
+            parser.parse(ResourceUtils.readFromFile("invalid_update_android2_null_android_null.json"))
+        }
+        assertEquals("Config resource does not contain android key", exception.message)
+    }
+
+    @Test
+    fun nullRequirementValueIsDroppedAndUpdateIsNotSkipped() {
+        val config = parser.parse(ResourceUtils.readFromFile("valid_update_requirement_null.json"))
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = 123L,
+            optionalVersion = 245L,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+        assertFalse(config.requirements.containsKey("required_os_version"))
+    }
+
+    @Test
+    fun mixedNullAndValidRequirementsKeepOnlyValidOne() {
+        val config = parser.parse(ResourceUtils.readFromFile("valid_update_requirements_mixed_null.json"))
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = 123L,
+            optionalVersion = 245L,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = mapOf("required_os_version" to "13")
+        )
+        assertEquals(expected, config)
+        assertFalse(config.requirements.containsKey("custom_requirement"))
+    }
+
+    @Test
+    fun mixedNullAndValidRequirementsEvaluatesTheValidOne() {
+        // Device SDK is 21 (see setUp), the valid requirement needs 30, so the update must be skipped.
+        assertFailsWith<RequirementsNotSatisfiedException> {
+            parser.parse(ResourceUtils.readFromFile("invalid_update_requirements_mixed_null_unsatisfied.json"))
         }
     }
 
