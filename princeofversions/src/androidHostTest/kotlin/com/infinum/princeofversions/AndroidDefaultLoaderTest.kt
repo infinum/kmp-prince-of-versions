@@ -2,10 +2,14 @@ package com.infinum.princeofversions
 
 import com.infinum.princeofversions.util.ResourceUtils
 import java.io.IOException
+import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
+import java.net.URI
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.system.measureTimeMillis
@@ -13,14 +17,18 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -220,12 +228,88 @@ class AndroidDefaultLoaderTest {
     }
 
     @Test
-    fun `androidDefaultLoader should cancel promptly when cancelled while waiting for response headers`() {
+    fun `androidDefaultLoader should not send basic auth when only the username is provided`() = runTest {
+        mockWebServer.enqueue(MockResponse().setResponseCode(200))
+
+        val loader = AndroidDefaultLoader(
+            url = mockWebServer.url("/").toString(),
+            username = "testuser",
+            password = null,
+            networkTimeout = 60.seconds,
+        )
+        loader.load()
+
+        val request = assertNotNull(mockWebServer.takeRequest(5, TimeUnit.SECONDS), "Request should reach the server")
+        assertNull(request.getHeader("Authorization"))
+    }
+
+    @Test
+    fun `androidDefaultLoader should configure the connection on a daemon HTTP pool thread, not the caller's thread`() = runTest {
+        mockWebServer.enqueue(MockResponse().setResponseCode(200))
+        val threads = CopyOnWriteArrayList<Thread>()
+
+        val loader = AndroidDefaultLoader(
+            url = mockWebServer.url("/").toString(),
+            username = null,
+            password = null,
+            networkTimeout = 60.seconds,
+            headers = ThreadRecordingHeaders(threads),
+        )
+        loader.load()
+
+        assertTrue(threads.isNotEmpty(), "Headers should be read while configuring the connection")
+        threads.forEach { thread ->
+            assertTrue(thread.name.startsWith("PrinceOfVersions-http-"), "Connection was configured on ${thread.name}")
+            assertTrue(thread.isDaemon, "HTTP thread ${thread.name} should be a daemon thread")
+        }
+    }
+
+    @Test
+    fun `androidDefaultLoader should disconnect after a failed load, so the next load opens a new connection`() = runTest {
+        // The error body is left unread, so only `disconnect()` keeps the connection from being reused.
+        mockWebServer.enqueue(MockResponse().setResponseCode(404).setBody("not found"))
+        mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
+
+        val loader = AndroidDefaultLoader(
+            url = mockWebServer.url("/").toString(),
+            username = null,
+            password = null,
+            networkTimeout = 60.seconds,
+        )
+        assertFailsWith<IoException> { loader.load() }
+        assertEquals("ok", loader.load())
+
+        // `sequenceNumber` counts requests on the same connection, so 0 means the request came on a new one.
+        repeat(2) {
+            val request = assertNotNull(mockWebServer.takeRequest(5, TimeUnit.SECONDS), "Request should reach the server")
+            assertEquals(0, request.sequenceNumber, "Each load should use its own connection")
+        }
+    }
+
+    @Test
+    fun `readTextAndDisconnect should not send the request when the caller is already cancelled`() {
+        mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
+        val connection = URI(mockWebServer.url("/").toString()).toURL().openConnection() as HttpURLConnection
+
+        runBlocking {
+            val job = launch {
+                cancel()
+                connection.readTextAndDisconnect()
+            }
+            withTimeout(5.seconds) { job.join() }
+            assertTrue(job.isCancelled, "Job should be cancelled")
+        }
+
+        assertNull(mockWebServer.takeRequest(1, TimeUnit.SECONDS), "No request should be sent once the caller is cancelled")
+    }
+
+    @Test
+    fun `androidDefaultLoader should release the caller promptly when cancelled while waiting for response headers`() {
         assertCancelledPromptly(MockResponse().setResponseCode(200).setHeadersDelay(10, TimeUnit.SECONDS))
     }
 
     @Test
-    fun `androidDefaultLoader should cancel promptly when cancelled while reading a slow response body`() {
+    fun `androidDefaultLoader should release the caller promptly when cancelled while reading a slow response body`() {
         assertCancelledPromptly(
             MockResponse().setResponseCode(200).setBody("{}").setBodyDelay(10, TimeUnit.SECONDS),
         )
@@ -287,7 +371,7 @@ class AndroidDefaultLoaderTest {
     }
 
     @Test
-    fun `androidDefaultLoader should close the connection when cancelled while a response body is arriving`() {
+    fun `androidDefaultLoader should stop reading at the next chunk when cancelled while a response body is arriving`() {
         ServerSocket(0).use { server ->
             server.soTimeout = 5_000
             runBlocking {
@@ -323,11 +407,81 @@ class AndroidDefaultLoaderTest {
                             }
                             if (++step == TRICKLE_STEPS_BEFORE_CANCEL) job.cancel()
                         }
-                        assertTrue(closed, "Client should close the connection once cancelled")
+                        assertTrue(closed, "Client should stop reading and close the connection once cancelled")
                     }
                 }
                 assertCancelledPromptly(job)
             }
+        }
+    }
+
+    @Test
+    fun `androidDefaultLoader should release the caller at once and close the connection by the read timeout when the body stalls`() {
+        ServerSocket(0).use { server ->
+            server.soTimeout = 5_000
+            runBlocking {
+                val loader = AndroidDefaultLoader(
+                    url = "http://localhost:${server.localPort}/",
+                    username = null,
+                    password = null,
+                    networkTimeout = STALL_READ_TIMEOUT_MILLIS.milliseconds,
+                )
+                val job = async(Dispatchers.Default) { loader.load() }
+
+                withContext(Dispatchers.IO) {
+                    server.accept().use { socket ->
+                        readRequestHead(socket)
+                        // Announce a large body, send a few bytes of it, then go silent, so the client blocks reading
+                        // the body. The body is too large for the JDK to drain when closing the stream.
+                        val output = socket.getOutputStream()
+                        output.write("HTTP/1.1 200 OK\r\nContent-Length: 100000000\r\n\r\nabc".encodeToByteArray())
+                        output.flush()
+                        Thread.sleep(STALL_BEFORE_CANCEL_MILLIS)
+
+                        val releaseMillis = measureTimeMillis {
+                            job.cancel()
+                            withTimeout(5.seconds) { job.join() }
+                        }
+                        assertTrue(job.isCancelled, "Job should be cancelled")
+                        assertTrue(
+                            releaseMillis < STALL_READ_TIMEOUT_MILLIS / 2,
+                            "Releasing the caller took $releaseMillis ms, expected it not to wait for the read timeout",
+                        )
+
+                        // The JDK's `disconnect()` can't abort a read blocked on a silent body, so the read only ends,
+                        // and closes the connection, when the read timeout expires.
+                        assertClientClosesConnection(socket, timeoutMillis = STALL_READ_TIMEOUT_MILLIS + 3_000)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `androidDefaultLoader should load while every Dispatchers IO thread is busy`() {
+        mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
+        val release = CountDownLatch(1)
+        val busyScope = CoroutineScope(Dispatchers.IO)
+        try {
+            // More blocking tasks than Dispatchers.IO has threads, so none is free for the load.
+            repeat(maxOf(64, Runtime.getRuntime().availableProcessors()) * 2) {
+                busyScope.launch { release.await() }
+            }
+            runBlocking {
+                val loader = AndroidDefaultLoader(
+                    url = mockWebServer.url("/").toString(),
+                    username = null,
+                    password = null,
+                    networkTimeout = 60.seconds,
+                )
+                // Not a child of `runBlocking`: a load stuck behind the busy threads could not even finish cancelling,
+                // so waiting for it as a child would hang the test instead of failing it.
+                val load = CoroutineScope(Dispatchers.Default).async { loader.load() }
+
+                assertEquals("ok", withTimeout(10.seconds) { load.await() })
+            }
+        } finally {
+            release.countDown()
         }
     }
 
@@ -349,8 +503,8 @@ class AndroidDefaultLoaderTest {
      * Asserts that the client closes its end, which `disconnect()` does. If it never does, this read
      * times out, which fails the test.
      */
-    private fun assertClientClosesConnection(socket: Socket) {
-        socket.soTimeout = 3_000
+    private fun assertClientClosesConnection(socket: Socket, timeoutMillis: Int = 3_000) {
+        socket.soTimeout = timeoutMillis
         val closed = try {
             socket.getInputStream().read() == -1
         } catch (_: SocketException) {
@@ -394,9 +548,23 @@ class AndroidDefaultLoaderTest {
         assertEquals(actual.replace("\n", ""), expected.replace("\n", ""))
     }
 
+    /**
+     * Headers that record the threads reading them. The loader reads its headers while configuring the
+     * connection, so this shows which thread that ran on.
+     */
+    private class ThreadRecordingHeaders(private val threads: MutableList<Thread>) : AbstractMap<String, String>() {
+        override val entries: Set<Map.Entry<String, String>>
+            get() {
+                threads += Thread.currentThread()
+                return mapOf("X-Probe" to "1").entries
+            }
+    }
+
     private companion object {
         const val TRICKLE_INTERVAL_MILLIS = 50
         const val TRICKLE_STEPS_BEFORE_CANCEL = 6
         const val TRICKLE_MAX_STEPS = 100
+        const val STALL_READ_TIMEOUT_MILLIS = 2_000
+        const val STALL_BEFORE_CANCEL_MILLIS = 300L
     }
 }

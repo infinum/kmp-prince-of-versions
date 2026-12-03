@@ -3,16 +3,34 @@ package com.infinum.princeofversions
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+
+private val httpThreadCount = AtomicInteger()
+
+/**
+ * Runs the default loaders' blocking `java.net` work: building the connection, reading, and disconnecting.
+ *
+ * It is a pool of its own rather than `Dispatchers.IO`. A read that the caller has given up on can stay blocked
+ * until the network timeout (see [readTextAndDisconnect]), and so can the `disconnect()` that tries to abort it.
+ * On `Dispatchers.IO` those would hold threads that the app shares, and when the app has used them up, loads and
+ * cancellations would wait for one to free up. The pool starts threads as needed, and they end after a minute idle.
+ * They are daemon threads, so they don't keep the JVM running.
+ */
+internal val httpDispatcher: CoroutineDispatcher = Executors.newCachedThreadPool { runnable ->
+    Thread(runnable, "PrinceOfVersions-http-${httpThreadCount.incrementAndGet()}").apply { isDaemon = true }
+}.asCoroutineDispatcher()
 
 /**
  * Scope for blocking response reads that may outlive the coroutine that started them.
  */
-private val readerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+private val readerScope = CoroutineScope(SupervisorJob() + httpDispatcher)
 
 /**
  * Reads the response body and disconnects, returning to the caller as soon as it is cancelled.
@@ -20,14 +38,20 @@ private val readerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
  * Blocking `java.net` reads ignore `Thread.interrupt()`, so the only way to abort them is to
  * `disconnect()` the connection. The read runs in [readerScope], not in the caller's coroutine, so the
  * caller is released the moment it is cancelled instead of waiting for the read to return. The
- * cancellation handler fires while the caller is still cancelling and disconnects off its own thread,
- * because `disconnect()` can block. Some JDK `HttpURLConnection` implementations block it until a
- * read in progress returns, in which case the read ends at the latest with the network timeout.
+ * cancellation handler disconnects on [httpDispatcher], because `disconnect()` can block.
  *
  * The caller is always released immediately, but the background read is not always aborted immediately.
- * `disconnect()` does nothing while the connection is still being established (DNS lookup, TCP connect),
- * so a cancellation in that phase leaves the read holding a [Dispatchers.IO] thread until the connection
- * is established or the connect timeout expires.
+ * Until it ends, it holds a thread of [httpDispatcher] and the socket:
+ * - **Waiting for the response headers:** `disconnect()` closes the socket, and the read fails at once.
+ * - **Receiving the body, while bytes keep arriving:** the read stops at the next chunk.
+ * - **Receiving the body, while the server sends nothing:** the JDK's `HttpURLConnection` (JVM, and the
+ *   Android host tests) can't close the stream while a read is blocked on it, so `disconnect()` waits for that
+ *   read. The read ends when more bytes arrive or the read timeout expires. If little of the body is left, the
+ *   JDK may then keep the socket a while longer to drain it for reuse. On Android devices,
+ *   `HttpURLConnection` is backed by OkHttp, whose `disconnect()` is expected to close the socket at once.
+ *   That has not been verified on a device.
+ * - **DNS lookup and TCP connect:** `disconnect()` does nothing until the connection is established, so the
+ *   read goes on until it is, or until the connect timeout expires.
  */
 internal suspend fun HttpURLConnection.readTextAndDisconnect(): String = suspendCancellableCoroutine { continuation ->
     readerScope.launch {

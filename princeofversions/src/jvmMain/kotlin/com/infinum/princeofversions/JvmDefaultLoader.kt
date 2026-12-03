@@ -5,7 +5,6 @@ import java.net.HttpURLConnection
 import java.net.URI
 import kotlin.io.encoding.Base64
 import kotlin.time.Duration
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
@@ -32,11 +31,18 @@ internal class JvmDefaultLoader(
     private val networkTimeoutMilliseconds = networkTimeout.inWholeMilliseconds.toInt()
 
     @Throws(IOException::class)
-    override suspend fun load(): String = withContext(Dispatchers.IO) {
-        // Connection setup below is cheap, but it runs on IO as well, so no part of the load runs on the
-        // caller's thread, which may be the main thread. The blocking read itself runs in `readTextAndDisconnect`.
+    override suspend fun load(): String {
+        // Building the connection does no network I/O, but it runs on the HTTP pool too, so no part of the load
+        // runs on the caller's thread, which may be the main thread. The read runs in `readTextAndDisconnect`.
+        val connection = withContext(httpDispatcher) { openConnection() }
+        return connection.readTextAndDisconnect()
+    }
+
+    /**
+     * Creates and configures the connection. It is only opened by the read, which also disconnects it.
+     */
+    private fun openConnection(): HttpURLConnection {
         val connection = URI(url).toURL().openConnection() as HttpURLConnection
-        // The connection is only opened by the read, which also disconnects it.
         headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
 
         // Apply Basic Authentication if credentials are provided. Applied after custom headers,
@@ -51,8 +57,7 @@ internal class JvmDefaultLoader(
 
         connection.connectTimeout = networkTimeoutMilliseconds
         connection.readTimeout = networkTimeoutMilliseconds
-
-        connection.readTextAndDisconnect()
+        return connection
     }
 }
 
