@@ -17,3 +17,7 @@ captures
 !*.xcworkspace/contents.xcworkspacedata
 **/xcshareddata/WorkspaceSettings.xcsettings
 GEMINI.md
+
+# AI agents (local only)
+.claude/settings.local.json
+.claude/worktrees/
