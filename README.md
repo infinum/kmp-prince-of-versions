@@ -45,6 +45,7 @@ Prince of Versions KMP is a Kotlin Multiplatform library that handles app update
     - [JVM/Desktop](#jvmdesktop-1)
   - [Advanced Usage with Custom Components](#advanced-usage-with-custom-components)
     - [Android with Custom Configuration](#android-with-custom-configuration)
+    - [iOS with Custom Configuration](#ios-with-custom-configuration)
     - [Sending Custom Headers](#sending-custom-headers)
     - [Using Custom Loader](#using-custom-loader)
   - [Kotlin Multiplatform Projects](#kotlin-multiplatform-projects)
@@ -294,6 +295,23 @@ val customPrinceOfVersions = PrinceOfVersions(context) {
     // Custom version provider
     versionProvider = MyCustomVersionProvider()
 }
+```
+
+#### iOS with Custom Configuration
+
+Build the components with `PrinceOfVersionsComponents.Builder` and pass them to `makePrinceOfVersions(components:)`:
+
+```swift
+let components = PrinceOfVersionsComponents.Builder()
+    .withRequirementCheckers(
+        checkers: ["custom_key": MyCustomRequirementChecker()],
+        keepDefaultCheckers: true
+    )
+    .withStorage(storage: MyCustomStorage())
+    .withVersionProvider(provider: MyCustomVersionProvider())
+    .build()
+
+let princeOfVersions = IosPrinceOfVersionsKt.makePrinceOfVersions(components: components)
 ```
 
 #### Sending Custom Headers
