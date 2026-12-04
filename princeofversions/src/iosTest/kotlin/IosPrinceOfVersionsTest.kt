@@ -50,6 +50,39 @@ class PrinceOfVersionsIosTest {
         assertFailsWith<IllegalStateException> { pov.checkForUpdates(source = FakeLoaderSuccess(json)) }
     }
 
+    @Test
+    fun `error mapping keeps RequirementsNotSatisfiedException and its metadata`() = runTest {
+        val pov = testPrinceOfVersionsWithInfo()
+        val json = """
+            {
+              "meta": { "reason": "os too old" },
+              "ios2": [
+                {
+                  "required_version": "1.0.0",
+                  "last_version_available": "2.0.0",
+                  "requirements": { "required_os_version": "999" }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val exception = assertFailsWith<RequirementsNotSatisfiedException> {
+            pov.checkForUpdatesMappingErrors(source = FakeLoaderSuccess(json))
+        }
+
+        assertEquals(mapOf<String, String?>("reason" to "os too old"), exception.metadata)
+    }
+
+    @Test
+    fun `error mapping turns other IllegalStateExceptions into ConfigurationException`() = runTest {
+        val pov = testPrinceOfVersionsWithInfo()
+        val json = """{ "ios2": { "meta": { "note": "no versions present" } } }"""
+
+        assertFailsWith<ConfigurationException> {
+            pov.checkForUpdatesMappingErrors(source = FakeLoaderSuccess(json))
+        }
+    }
+
     internal fun testPrinceOfVersionsWithInfo(
         short: String = "1.0.0",
         buildNum: String = "1"
