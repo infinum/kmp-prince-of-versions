@@ -286,6 +286,19 @@ class AndroidConfigurationParserTest {
     }
 
     @Test
+    fun validUpdateWithNullRequirement() {
+        val config = parser.parse(ResourceUtils.readFromFile("update_with_requirements_null.json"))
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = 123L,
+            optionalVersion = 240L,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
     fun invalidDataInDefaultRequirementChecker() {
         val checker = MockSystemVersionRequirementChecker(13)
         assertFailsWith<NumberFormatException> {
