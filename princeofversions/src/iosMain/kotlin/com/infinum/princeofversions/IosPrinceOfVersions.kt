@@ -137,10 +137,14 @@ public suspend fun PrinceOfVersions.checkForUpdatesFromUrl(
  * A [Duration] reaches Swift and Objective-C as its internal raw value, not as milliseconds or
  * seconds, so those callers can't create one themselves. The Swift `checkForUpdates` functions
  * use this, and Objective-C callers can pass its result as the `timeout`.
+ *
+ * NaN gives the default timeout. It isn't a valid timeout, and this function can't throw to
+ * Swift or Objective-C, so an exception would crash the app.
  */
 @ObjCName("networkTimeout")
 @ShouldRefineInSwift
-public fun networkTimeoutFromSeconds(@ObjCName("seconds") seconds: Double): Duration = seconds.seconds
+public fun networkTimeoutFromSeconds(@ObjCName("seconds") seconds: Double): Duration =
+    if (seconds.isNaN()) DEFAULT_NETWORK_TIMEOUT else seconds.seconds
 
 public class ConfigurationException(message: String, cause: Throwable? = null) : Exception(message, cause)
 

@@ -106,7 +106,7 @@ default:
 **Key Points:**
 - Uses default configuration
 - async/await pattern
-- Timeout in milliseconds (60,000 = 60 seconds)
+- Timeout in seconds (`networkTimeoutInterval: 60`)
 - Status enum comparison via string
 
 ### 2. Custom Requirement Checker
@@ -495,7 +495,7 @@ func checkWithRetry(maxAttempts: Int = 3) async throws -> BaseUpdateResult<NSStr
 1. **Reuse PrinceOfVersions instance** - Create once, use throughout the app
 2. **Use async/await** - Don't mix with completion handlers
 3. **Handle specific exceptions** - Catch `RequirementsNotSatisfiedException`, `IoException`, etc.
-4. **Timeout in milliseconds** - Remember: 60_000 = 60 seconds
+4. **Timeout in seconds** - `networkTimeoutInterval` is a `TimeInterval`, like `URLRequest.timeoutInterval`
 5. **Test with mock providers** - Create simple Swift mock classes for testing
 6. **Cancel tasks** - Always cancel ongoing tasks when views disappear
 7. **Wrap in service layer** - Hide Kotlin interop from your app code

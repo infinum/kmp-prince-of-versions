@@ -87,6 +87,8 @@ final class NetworkTimeoutIntervalTests: XCTestCase {
 /// Accepts connections on localhost and never answers, so requests to it time out.
 private final class SilentServer {
     private let listener: NWListener
+    // The listener, the connections and `connections` are only touched on this queue.
+    private let queue = DispatchQueue(label: "SilentServer")
     private var connections: [NWConnection] = []
 
     init() throws {
@@ -94,8 +96,8 @@ private final class SilentServer {
     }
 
     func start() async throws -> UInt16 {
-        listener.newConnectionHandler = { [weak self] connection in
-            connection.start(queue: .main)
+        listener.newConnectionHandler = { [weak self, queue] connection in
+            connection.start(queue: queue)
             self?.connections.append(connection)
         }
 
@@ -112,12 +114,14 @@ private final class SilentServer {
                     break
                 }
             }
-            listener.start(queue: .main)
+            listener.start(queue: queue)
         }
     }
 
     func stop() {
-        connections.forEach { $0.cancel() }
-        listener.cancel()
+        queue.sync {
+            connections.forEach { $0.cancel() }
+            listener.cancel()
+        }
     }
 }

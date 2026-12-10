@@ -52,6 +52,11 @@ class PrinceOfVersionsIosTest {
     }
 
     @Test
+    fun `networkTimeoutFromSeconds uses the default timeout for NaN`() {
+        assertEquals(DEFAULT_NETWORK_TIMEOUT, networkTimeoutFromSeconds(Double.NaN))
+    }
+
+    @Test
     fun `both versions null throws IllegalStateException`() = runTest {
         val pov = testPrinceOfVersionsWithInfo()
         val json = """{ "ios2": { "meta": { "note": "no versions present" } } }"""
