@@ -30,6 +30,25 @@ class IosDefaultVersionComparatorTest {
     @Test
     fun `counts a build that is not a number as 0 like the native library`() {
         assertEquals(0, comparator.compare("1.2.3-beta", "1.2.3"))
+        assertEquals(0, comparator.compare("1.2.3-beta-45", "1.2.3"))
+        assertEquals(0, comparator.compare("1.2.3--5", "1.2.3"))
+    }
+
+    @Test
+    fun `counts an empty build as 0`() {
+        assertEquals(0, comparator.compare("1.2.3-", "1.2.3"))
+    }
+
+    @Test
+    fun `compares builds that do not fit in a Long`() {
+        assertTrue(comparator.compare("1.2.3-99999999999999999999", "1.2.3-99999999999999999998") > 0)
+        assertTrue(comparator.compare("1.2.3-99999999999999999999", "1.2.3-202611301200") > 0)
+    }
+
+    @Test
+    fun `ignores leading zeros in the build`() {
+        assertEquals(0, comparator.compare("1.2.3-007", "1.2.3-7"))
+        assertEquals(0, comparator.compare("1.2.3-0", "1.2.3"))
     }
 
     @Test
