@@ -351,7 +351,9 @@ let result = try await princeOfVersions.checkForUpdates(source: loader)
 
 It works like `shouldPinCertificates` in the native iOS library. It reads every `.cer`, `.crt` and `.der` file in the app bundle, and only accepts the server if its certificate has the same public key as one of them. Unlike the native library, the certificate must also pass the system's normal trust checks.
 
-The pinning happens in the session delegate:
+It only loads `https` URLs and rejects redirects to `http`, so the pinning can't be skipped. Every error is thrown as `IoException`, so you handle a pinning failure like any other network error.
+
+The pinning happens in the session delegate (simplified, the sample also records why it stopped the request):
 
 ```swift
 func urlSession(
@@ -378,7 +380,9 @@ func urlSession(
 }
 ```
 
-If pinning fails, the check throws with `URLError.cancelled`.
+If pinning fails, the check throws an `IoException` with the message "Certificate pinning failed for <host>".
+
+Errors thrown by any Swift `Loader` reach the caller as a generic `KotlinException` error, not as their original type. Throw `IoException(message:cause:).asError()`, like the sample does, if callers should be able to catch them as `IoException`.
 
 ### Kotlin Multiplatform Projects
 
