@@ -17,6 +17,8 @@ After that, apps can depend on the version with an SPM version rule, for example
 
 The workflow stops if the tag already exists, so a version can't be released twice.
 
+If a run fails before the release is published, run the workflow again. It deletes the draft release and replaces the release branch left by the failed run.
+
 ### Why it runs from a button instead of a tag push
 
 SPM reads `Package.swift` from the tagged commit, so that commit must already contain the new zip's checksum. The checksum only exists after the XCFramework is built. If you pushed a tag first, its `Package.swift` would still point at the previous release. So the workflow builds first and creates the tag itself.

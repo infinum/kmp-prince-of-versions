@@ -80,6 +80,18 @@ jobs:
           swift package dump-package > /dev/null
           git diff Package.swift
 
+      # An earlier run that failed before publishing can leave a draft release and a release branch behind.
+      # The tag doesn't exist yet (checked above), so nothing published points at them and they can be replaced.
+      - name: Clean up an earlier failed run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id"); do
+            echo "Deleting draft release $id left by an earlier run"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+          done
+
       - name: Push release branch
         id: branch
         env:
@@ -90,7 +102,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$branch"
           git commit -m "Release $TAG" Package.swift
-          git push origin "$branch"
+          # --force replaces a branch left by an earlier failed run, see the step above.
+          git push --force origin "$branch"
           echo "name=$branch" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
