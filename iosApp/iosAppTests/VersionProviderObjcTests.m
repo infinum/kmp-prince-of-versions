@@ -11,6 +11,33 @@
 #import "POVTestVersionProvider.h"
 #import "ThresholdChecker.h"
 
+@interface POVTestRecordingStorage : NSObject <POVBaseStorage>
+@property (nonatomic, strong) NSMutableArray<NSString *> *savedVersions;
+@end
+
+@implementation POVTestRecordingStorage
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _savedVersions = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (void)getLastSavedVersionWithCompletionHandler:(void (^)(id _Nullable, NSError * _Nullable))completionHandler {
+    completionHandler(self.savedVersions.lastObject, nil);
+}
+
+- (void)saveVersionVersion:(id _Nullable)version completionHandler:(void (^)(NSError * _Nullable))completionHandler {
+    if ([version isKindOfClass:NSString.class]) {
+        [self.savedVersions addObject:version];
+    }
+    completionHandler(nil);
+}
+
+@end
+
 @interface VersionProviderObjcTests : XCTestCase
 @end
 
@@ -140,6 +167,43 @@
         [exp fulfill];
     }];
     [self waitForExpectations:@[exp] timeout:2.0];
+}
+
+- (void)test_makePrinceOfVersionsWithComponents_shouldUseCustomCheckerAndCustomStorageTogether {
+    POVTestRecordingStorage *storage = [POVTestRecordingStorage new];
+    POVPrinceOfVersionsComponentsBuilder *builder = [[POVPrinceOfVersionsComponentsBuilder alloc] init];
+    [builder withRequirementCheckersCheckers:@{ @"requiredNumberOfLetters": [ThresholdChecker new] }
+                         keepDefaultCheckers:YES];
+    [builder withStorageStorage:storage];
+
+    id<POVPrinceOfVersionsBase> pov = [POVIosPrinceOfVersionsKt makePrinceOfVersionsComponents:[builder build]];
+
+    // ThresholdChecker accepts 5 or more, so this configuration is rejected by the custom checker.
+    POVTestStringLoader *rejected = [[POVTestStringLoader alloc] initWithPayload:
+        @"{\"ios2\":{\"required_version\":\"0.0.1\",\"last_version_available\":\"99.0.0\",\"requirements\":{\"requiredNumberOfLetters\":\"3\"}}}"];
+    XCTestExpectation *rejectedExp = [self expectationWithDescription:@"rejected-by-checker"];
+    [pov checkForUpdatesSource:rejected
+             completionHandler:^(POVBaseUpdateResult<id> * _Nullable result,
+                                 NSError * _Nullable error) {
+        XCTAssertNil(result);
+        XCTAssertNotNil(error);
+        [rejectedExp fulfill];
+    }];
+    [self waitForExpectations:@[rejectedExp] timeout:2.0];
+    XCTAssertEqualObjects(storage.savedVersions, @[]);
+
+    POVTestStringLoader *accepted = [[POVTestStringLoader alloc] initWithPayload:
+        @"{\"ios2\":{\"required_version\":\"0.0.1\",\"last_version_available\":\"99.0.0\",\"requirements\":{\"requiredNumberOfLetters\":\"5\"}}}"];
+    XCTestExpectation *acceptedExp = [self expectationWithDescription:@"saved-to-storage"];
+    [pov checkForUpdatesSource:accepted
+             completionHandler:^(POVBaseUpdateResult<id> * _Nullable result,
+                                 NSError * _Nullable error) {
+        XCTAssertNil(error);
+        XCTAssertNotNil(result);
+        [acceptedExp fulfill];
+    }];
+    [self waitForExpectations:@[acceptedExp] timeout:2.0];
+    XCTAssertEqualObjects(storage.savedVersions, @[@"99.0.0"]);
 }
 
 @end
