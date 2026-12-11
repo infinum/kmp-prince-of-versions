@@ -32,7 +32,7 @@ KMP Prince of Versions is an Infinum Kotlin Multiplatform **library** (Maven Cen
 - **Each platform source set** exposes the public API under the **same names** with a different version type, through typealiases (`PrinceOfVersions`, `UpdateResult`, `Storage`, `ConfigurationParser`, `VersionComparator`, ...):
   - Android: `Long` (version code)
   - iOS and JVM: `String`
-- **Factory functions differ by platform.** Android and JVM use `PrinceOfVersions(...)`. iOS uses `createPrinceOfVersions()` and `princeOfVersionsWith...(...)`, all exported to Swift and Objective-C as `makePrinceOfVersions`. Swift and Objective-C call iOS top-level functions through the file's class (`IosPrinceOfVersionsKt`, `IosStorageKt`, `IosDefaultVersionComparatorKt`), so renaming such a file or moving a public function to another file breaks them.
+- **Factory functions differ by platform.** Android and JVM use `PrinceOfVersions(...)`. iOS uses `createPrinceOfVersions()` and `princeOfVersionsWith...(...)`, all exported to Swift and Objective-C as `makePrinceOfVersions`. Swift calls iOS top-level functions through the file's class (`IosPrinceOfVersionsKt`, `IosStorageKt`, `IosDefaultVersionComparatorKt`). Objective-C uses the same classes with the framework's `POV` prefix (`POVIosPrinceOfVersionsKt`, `POVIosStorageKt`, `POVIosDefaultVersionComparatorKt`). Renaming such a file or moving a public function to another file breaks both.
 - **Platform defaults:**
   - Android: `AndroidDefaultLoader` (`HttpURLConnection`), `AndroidStorage` (DataStore Preferences), parsing with the platform's `org.json`
   - JVM: `JvmDefaultLoader` (`HttpURLConnection`), `JvmStorage` (`java.util.prefs.Preferences`), parsing with the `org.json` dependency
