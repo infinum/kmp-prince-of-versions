@@ -34,11 +34,11 @@ A claim about behaviour needs a `path:line` citation of the code that does it, n
 
 ## 1. Migration from the native libraries (highest priority)
 
-An app that swaps the native library for this one must keep working: same config file, same decisions, same saved state, or a difference that is written down. For every behaviour change, ask: **does an app migrating from native 4.x or native iOS now get a different result, and is that difference documented** in `README.md` or `docs/IOS_MIGRATION_GUIDE.md`?
+An app that swaps the native library for this one must keep working: same config file, same decisions, same saved state, or a difference that is written down. For every behaviour change, ask: **does an app migrating from native 4.x or native iOS now get a different result, and is that difference documented**? Android and JVM differences go in `README.md` (there is no separate Android migration guide). iOS differences go in `docs/IOS_MIGRATION_GUIDE.md`.
 
 ### Must match native
 
-These hold for native Android and native iOS. Treat a change that breaks one as **Blocking**.
+These describe native Android and native iOS, and KMP must match them. Treat a change that breaks one as **Blocking**. `main` doesn't match all of them yet. The rules it currently breaks are listed under "Current divergences from native" at the end of this file. Don't assume KMP already behaves as described here: check the code.
 
 **Server config (the same JSON file must keep working)**
 
@@ -88,21 +88,24 @@ Losing it shows a `ONCE` optional update again after the app migrates.
   - Create only one DataStore per file in the process. Two instances for the same file throw.
 - Native iOS stores one `Bool` per version in `NSUserDefaults.standardUserDefaults`, under `co.infinum.prince-of-versions.version-<major>.<minor>.<patch>-<build>`. KMP's `IosStorage` stores one string under `last_notified_version`. Flag any change to `IosStorage` that doesn't consider the native keys.
 
-### Documented differences (don't flag; flag if undocumented)
+### Accepted differences (don't flag unless a PR changes them)
 
-- Public API shape. Coroutines instead of callbacks or completion handlers, `com.infinum` coordinates, a different package, the status names `MANDATORY`/`OPTIONAL`/`NO_UPDATE`, and errors thrown instead of a `Result`. Android minSdk is 24 (native: 15).
-- Android parses a version given as a string (`"245"`); native rejected it.
-- With `keepDefaultCheckers = true`, an app's own `required_os_version` checker wins over the default one. In native Android the default always won.
+These are intended. Not all of them are documented yet.
+
+- Public API shape. Coroutines instead of callbacks or completion handlers, `com.infinum` coordinates, a different package, the status names `MANDATORY`/`OPTIONAL`/`NO_UPDATE`, and errors thrown instead of a `Result`. Android minSdk is 24 (native: 15). The README documents the API and minSdk 24, but not the comparison with native.
+- Android parses a version given as a string (`"245"`); native rejected it. Not documented yet.
+- With `keepDefaultCheckers = true`, an app's own `required_os_version` checker wins over the default one. In native Android the default always won. Not documented yet.
+
+A PR that touches one of the undocumented items should document it. Don't ask for that in unrelated PRs.
 
 A new difference from native, or a change to one of the above, needs a line in the migration docs and the PR's "breaking change" box ticked. Missing either is **Should fix**. It's **Blocking** if the difference changes an update result silently.
-
 
 ## 2. Same API on every platform
 
 Users write the same code on Android, iOS and JVM, with only the version type changing (`Long` on Android, `String` on iOS and JVM).
 
 - A public addition or change in one of `androidMain`, `iosMain` or `jvmMain` needs the same name and shape in the other two. If that isn't possible, the README must say why. Walk through the "Public API changes" checklist in `AGENTS.md`.
-- Same input, same outcome on every platform. That covers config parsing, null handling, exception types (`IoException`, `ConfigurationException`, `RequirementsNotSatisfiedException`), defaults (timeouts, checkers, frequency), and when state is saved. A fix applied to only one of the parallel copies (the Android and JVM loaders and parsers, the iOS parser) is **Should fix**. Check whether the same bug exists in the other copies.
+- Same input, same outcome on every platform. That covers config parsing, null handling, exception types, defaults (timeouts, checkers, frequency), and when state is saved. A fix applied to only one of the parallel copies (the Android and JVM loaders and parsers, the iOS parser) is **Should fix**. Check whether the same bug exists in the other copies.
 - Prefer logic in `commonMain`. New code that duplicates platform logic needs a reason.
 - Tests should cover the changed behaviour on every platform it affects, not only the one the author uses.
 
@@ -138,7 +141,12 @@ For changed logic, walk through these inputs and say which ones the PR handles o
   - Never swallow `CancellationException`. That includes `catch (e: Exception)`, `catch (e: Throwable)`, `runCatching` around suspend calls, and `catch (e: IllegalStateException)`. Report a cancellation as cancellation, not as `IoException`.
   - Don't hard-code `Dispatchers.Main`. It isn't available in JVM tests or every desktop setup.
   - Don't use `GlobalScope`, or a scope the library starts but never cancels.
-- **Errors:** every failure reaches the caller as one of the documented exception types. No raw `java.io.IOException`, `JSONException`, `NumberFormatException` or `ClassCastException` escapes.
+- **Errors.** These are the exception types each platform currently throws:
+  - All platforms: network failures throw `IoException`. When no entry satisfies its requirements, the check throws `RequirementsNotSatisfiedException`.
+  - iOS: other failures are wrapped in `ConfigurationException`, which exists only in `iosMain`.
+  - Android and JVM: config errors throw `IllegalArgumentException`, `IllegalStateException` or a raw `JSONException` from the parser. There is no `ConfigurationException` on these platforms.
+
+  Don't ask an Android or JVM PR to throw `ConfigurationException`. Do flag a new failure path that lets a raw `java.io.IOException`, `NumberFormatException` or `ClassCastException` escape, or lets a raw `JSONException` escape from somewhere other than the parsers.
 - **Android:** keep only the application `Context`, never an Activity. No main-thread disk or network I/O. Read `longVersionCode` correctly on API levels below and above 28.
 - **Kotlin:** no `!!` in library code; no `lateinit` that can be read before it's set; `toInt()` on unbounded input; platform `Map`/`NSDictionary` values cast without a type check.
 
@@ -178,3 +186,15 @@ For changed logic, walk through these inputs and say which ones the PR handles o
 - No ABI or binary-compatibility check in CI. Review public API changes by hand, using section 4. If a PR adds one (KGP `abiValidation` or binary-compatibility-validator), review the committed API dump line by line. A dump regenerated only to make CI pass hides breaking changes.
 - Large parts of the Android and JVM code are parallel copies. Keep them in sync, but don't ask for the full merge in an unrelated PR.
 - detekt doesn't lint tests or samples.
+- Android and JVM have no shared config-error type (see "Errors" in section 3).
+
+### Current divergences from native
+
+`main` currently breaks these "Must match native" rules. Don't report them as findings in an unrelated PR. Do flag a PR that copies one of them into new code, or that changes the code without fixing it. A PR that fixes one should remove it from this list.
+
+- Android selects the root key with `has()`, not `isNull()`. `{"android2": null, "android": {...}}` fails instead of falling back to `android` (`AndroidConfigurationParser.parseRoot`).
+- Android passes a requirement whose value is JSON `null` to the checker instead of dropping it (`AndroidConfigurationParser.parseRequirements`). JVM already drops it.
+- iOS: `checkForUpdatesFromUrl` catches `IllegalStateException` before `RequirementsNotSatisfiedException`. Swift therefore receives `ConfigurationException`, and the root metadata is lost (`IosPrinceOfVersions.kt`).
+- iOS: `VersionParser.parseWithBuild` throws on a dotted build (`1.2.3-45.1`) and on a build larger than `Int`. The installed app version can therefore make the check fail.
+- Saved notification state isn't migrated from native. Android reads only its DataStore file (`AndroidStorage`). iOS reads only `last_notified_version` (`IosStorage`).
+- iOS: `checkForUpdatesFromUrl` takes `networkTimeout: Duration`, which Swift sees as a bit-encoded `Int64` (see "What Swift and Objective-C see").

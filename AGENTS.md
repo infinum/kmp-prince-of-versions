@@ -18,7 +18,7 @@ KMP Prince of Versions is an Infinum Kotlin Multiplatform **library** (Maven Cen
 
 - Gradle needs JDK 17+. CI uses JDK 17. **Run detekt on JDK 17–21:** detekt 1.23.8 fails on JDK 25.
 - CI (`.github/workflows/quality_checks.yml`) runs:
-  - `./gradlew :princeofversions:detekt :princeofversions:lint`
+  - `./gradlew :princeofversions:detekt :princeofversions:lint`. The module has no real `lint` task: Gradle resolves `lint` to `lintAnalyzeAndroidHostTest`, which analyzes only the Android host tests and doesn't fail the build on lint issues. A passing run doesn't mean `androidMain` was linted.
   - `./gradlew allTests`
   - `./gradlew :princeofversions:assembleAndroidMain :androidApp:assembleDebug :desktopApp:compileKotlin`
   - macOS only: `./gradlew :princeofversions:iosSimulatorArm64Test`, then `xcodebuild test -project iosApp/iosApp.xcodeproj -scheme iosApp -only-testing:iosAppTests` on an iPhone simulator, then a build of the iOS sample.
@@ -60,7 +60,7 @@ Keep the JVM and Android public API usable from Java where practical (avoid Java
   - **Trailing commas** on both call sites and declaration sites.
   - `ReturnCount` max 2 per function.
   - `NamedArguments` is off.
-- Dependencies come from the version catalog `gradle/libs.versions.toml`. Android SDK levels are there too (minSdk 24). Android compilations target JVM 17. The `jvm()` target pins no `jvmTarget` and no toolchain.
+- Dependencies come from the version catalog `gradle/libs.versions.toml`. Android SDK levels are there too (minSdk 24). Android compilations target JVM 17. The `jvm()` target pins no `jvmTarget` and no toolchain, so the JVM artifact's bytecode level matches the JDK that runs Gradle (JDK 25 produces class version 69, which Java 17 and 21 can't load). Publish with JDK 17.
 - Tests:
   - `kotlin.test` and `kotlinx-coroutines-test` everywhere.
   - JVM and Android host tests use JUnit 4 (`@RunWith(JUnit4::class)` where needed) and OkHttp `MockWebServer` for loader tests. There is no Robolectric.
