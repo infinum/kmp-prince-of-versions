@@ -29,9 +29,10 @@ KMP Prince of Versions is an Infinum Kotlin Multiplatform **library** (Maven Cen
 ## Library structure
 
 - **`commonMain`** holds the platform-agnostic core, generic over the version type `T`: `PrinceOfVersionsBase<T>`, `BaseConfigurationParser<T>`, `BaseStorage<T>`, `BaseVersionComparator<T>`, `BaseApplicationVersionProvider<T>`, plus `CheckForUpdatesUseCase`, `UpdateInfoInteractor` and `RequirementsProcessor`.
-- **Each platform source set** exposes the public API under the **same names** with a different version type, through typealiases and factory functions (`PrinceOfVersions`, `UpdateResult`, `Storage`, `ConfigurationParser`, `VersionComparator`, ...):
+- **Each platform source set** exposes the public API under the **same names** with a different version type, through typealiases (`PrinceOfVersions`, `UpdateResult`, `Storage`, `ConfigurationParser`, `VersionComparator`, ...):
   - Android: `Long` (version code)
   - iOS and JVM: `String`
+- **Factory functions differ by platform.** Android and JVM use `PrinceOfVersions(...)`. iOS uses `createPrinceOfVersions()` and `princeOfVersionsWith...(...)`, all exported to Swift and Objective-C as `makePrinceOfVersions`. Swift and Objective-C call iOS top-level functions through the file's class (`IosPrinceOfVersionsKt`, `IosStorageKt`, `IosDefaultVersionComparatorKt`), so renaming such a file or moving a public function to another file breaks them.
 - **Platform defaults:**
   - Android: `AndroidDefaultLoader` (`HttpURLConnection`), `AndroidStorage` (DataStore Preferences), parsing with the platform's `org.json`
   - JVM: `JvmDefaultLoader` (`HttpURLConnection`), `JvmStorage` (`java.util.prefs.Preferences`), parsing with the `org.json` dependency
@@ -51,7 +52,9 @@ A public API change usually touches several places. Check each one:
 4. The samples: `androidApp`, `desktopApp`, `sampleShared`.
 5. `README.md` usage snippets for every platform.
 
-Keep the JVM and Android public API usable from Java where practical (avoid Java-hostile shapes such as value classes and default arguments without `@JvmOverloads`).
+To add a parameter to a public function, add an overload instead. Swift and Objective-C callers pass every argument, so a new parameter breaks them even with a default, and on the JVM it's a binary break.
+
+The current Android and JVM API isn't Java-friendly yet: `checkForUpdatesFromUrl` is `suspend`, takes a `Duration` (a value class) and has default arguments without `@JvmOverloads`. Don't add new Java-hostile shapes like these to API that Java callers are meant to use.
 
 ## Conventions
 
@@ -75,6 +78,8 @@ Keep the JVM and Android public API usable from Java where practical (avoid Java
 
 ## Don't touch
 
-- `build/`, `.gradle/`, `.kotlin/`, `.build/`, `.idea/`, `*.iml`, `local.properties`
-- `iosApp/iosApp.xcodeproj/project.pbxproj`: edit only when adding or removing files in the iOS sample.
+- `build/`, `.gradle/`, `.kotlin/`, `.build/`, `.swiftpm/`, `.idea/`, `*.iml`, `local.properties`
+- `iosApp/iosApp.xcodeproj/project.pbxproj`: edit only when adding or removing files in `iosApp/iosAppTests`.
+  - `iosApp/iosApp` and `iosApp/iosAppTests` are synchronized folders, so a new file in `iosApp/iosApp` needs no pbxproj change.
+  - A new file in `iosAppTests` must be listed in both of that folder's `membershipExceptions` lists. One keeps it out of the app target, which has no XCTest. The other adds it to the `iosAppTests` target.
 - Never read, print or commit signing or publishing credentials (Gradle properties in `~/.gradle`, environment variables).

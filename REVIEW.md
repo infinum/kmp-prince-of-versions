@@ -28,7 +28,7 @@ A claim about behaviour needs a `path:line` citation of the code that does it, n
 
 - Formatting, import order, trailing commas, line length, `ReturnCount` and other detekt rules. CI runs detekt with `maxIssues: 0`.
 - Missing visibility modifiers. `explicitApi()` fails the build.
-- Generated or local files: `build/`, `.gradle/`, `.kotlin/`, `.build/`, `.idea/`, `local.properties`, `iosApp/iosApp.xcodeproj/project.pbxproj` changes caused by adding or removing files.
+- Generated or local files: `build/`, `.gradle/`, `.kotlin/`, `.build/`, `.swiftpm/`, `.idea/`, `local.properties`, `iosApp/iosApp.xcodeproj/project.pbxproj` changes caused by adding or removing files.
 - Renovate version bumps, unless the bump changes a runtime dependency of the library (see "Dependencies").
 - The known gaps listed at the end of this file, unless the PR makes one of them worse.
 
@@ -44,7 +44,7 @@ These describe native Android and native iOS, and KMP must match them. Treat a c
 
 - Root keys:
   - Android reads `android2`, and falls back to `android`.
-  - iOS reads `ios2` and `ios`.
+  - Native iOS uses `ios` when it decodes as an array of updates, and falls back to `ios2` otherwise.
   - JVM reads `jvm`. It has no native counterpart.
 - Native Android treats a key whose value is JSON `null` the same as a missing key (`isNull`, not `has`). Native iOS ignores a key whose value doesn't decode.
 - Per-update keys: `required_version`, `last_version_available`, `notify_last_version_frequency`, `requirements`, `meta`.
@@ -95,6 +95,7 @@ These are intended. Not all of them are documented yet.
 - Public API shape. Coroutines instead of callbacks or completion handlers, `com.infinum` coordinates, a different package, the status names `MANDATORY`/`OPTIONAL`/`NO_UPDATE`, and errors thrown instead of a `Result`. Android minSdk is 24 (native: 15). The README documents the API and minSdk 24, but not the comparison with native.
 - Android parses a version given as a string (`"245"`); native rejected it. Not documented yet.
 - With `keepDefaultCheckers = true`, an app's own `required_os_version` checker wins over the default one. In native Android the default always won. Not documented yet.
+- iOS prefers `ios2` over `ios` when both are present, the same order as `android2` over `android`. Native iOS prefers `ios`, so a config with a valid array under both keys picks a different entry. `README.md` documents the KMP order, but `docs/IOS_MIGRATION_GUIDE.md` doesn't mention the difference yet.
 
 A PR that touches one of the undocumented items should document it. Don't ask for that in unrelated PRs.
 
@@ -142,7 +143,7 @@ For changed logic, walk through these inputs and say which ones the PR handles o
   - Don't hard-code `Dispatchers.Main`. It isn't available in JVM tests or every desktop setup.
   - Don't use `GlobalScope`, or a scope the library starts but never cancels.
 - **Errors.** These are the exception types each platform currently throws:
-  - All platforms: when no entry satisfies its requirements, the check throws `RequirementsNotSatisfiedException`.
+  - All platforms: when no entry satisfies its requirements, the check throws `RequirementsNotSatisfiedException`. On iOS, `checkForUpdatesFromUrl` currently wraps it in `ConfigurationException` (see "Current divergences from native"). `checkForUpdates` with a `Loader` throws it unwrapped.
   - Android and iOS: network failures throw `IoException`.
   - JVM: network failures throw a raw `java.io.IOException`. `JvmDefaultLoader` doesn't wrap it, and `JvmPrinceOfVersionsTest` expects it for an HTTP 404.
   - iOS: other failures are wrapped in `ConfigurationException`, which exists only in `iosMain`.
@@ -196,6 +197,7 @@ For changed logic, walk through these inputs and say which ones the PR handles o
 `main` currently breaks these "Must match native" rules. Don't report them as findings in an unrelated PR. Do flag a PR that copies one of them into new code, or that changes the code without fixing it. A PR that fixes one should remove it from this list.
 
 - Android selects the root key with `has()`, not `isNull()`. `{"android2": null, "android": {...}}` fails instead of falling back to `android` (`AndroidConfigurationParser.parseRoot`).
+- iOS selects the root key by presence, not by whether it decodes (`IosConfigurationParser.parseRoot`, `hasKey`). `NSNull` and values of the wrong type count as present, so `{"ios2": null, "ios": [...]}` fails instead of using `ios`. Native iOS ignores a key that doesn't decode.
 - Android passes a requirement whose value is JSON `null` to the checker instead of dropping it (`AndroidConfigurationParser.parseRequirements`). JVM already drops it.
 - iOS: `checkForUpdatesFromUrl` catches `IllegalStateException` before `RequirementsNotSatisfiedException`. Swift therefore receives `ConfigurationException`, and the root metadata is lost (`IosPrinceOfVersions.kt`).
 - iOS: `VersionParser.parseWithBuild` throws on a dotted build (`1.2.3-45.1`) and on a build larger than `Int`. The installed app version can therefore make the check fail.
