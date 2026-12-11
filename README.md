@@ -47,6 +47,7 @@ Prince of Versions KMP is a Kotlin Multiplatform library that handles app update
     - [Android with Custom Configuration](#android-with-custom-configuration)
     - [Sending Custom Headers](#sending-custom-headers)
     - [Using Custom Loader](#using-custom-loader)
+    - [Certificate Pinning (iOS)](#certificate-pinning-ios)
   - [Kotlin Multiplatform Projects](#kotlin-multiplatform-projects)
     - [Shared Code (commonMain)](#shared-code-commonmain)
     - [Android Implementation (androidMain)](#android-implementation-androidmain)
@@ -336,6 +337,52 @@ class MyCustomLoader : Loader {
 
 val result = princeOfVersions.checkForUpdates(MyCustomLoader())
 ```
+
+#### Certificate Pinning (iOS)
+
+The library has no built-in certificate pinning. On iOS, use a custom `Loader` with its own `URLSession` delegate. The sample app has a complete implementation you can copy into your project: [`PinnedCertificateLoader.swift`](iosApp/iosApp/Helpers/PinnedCertificateLoader.swift).
+
+```swift
+let loader = PinnedCertificateLoader(
+    url: URL(string: "https://your-server.com/update-config.json")!
+)
+let result = try await princeOfVersions.checkForUpdates(source: loader)
+```
+
+It works like `shouldPinCertificates` in the native iOS library. It reads every `.cer`, `.crt` and `.der` file in the app bundle, and only accepts the server if its certificate has the same public key as one of them. Unlike the native library, the certificate must also pass the system's normal trust checks.
+
+It only loads `https` URLs and rejects redirects to `http`, so the pinning can't be skipped. Every error is thrown as `IoException`, so you handle a pinning failure like any other network error.
+
+The pinning happens in the session delegate (simplified, the sample also records why it stopped the request):
+
+```swift
+func urlSession(
+    _ session: URLSession,
+    didReceive challenge: URLAuthenticationChallenge
+) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+    guard
+        challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+        let trust = challenge.protectionSpace.serverTrust
+    else {
+        return (.performDefaultHandling, nil)
+    }
+
+    guard
+        SecTrustEvaluateWithError(trust, nil),
+        let serverCertificate = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
+        let serverKey = PinnedCertificateLoader.publicKeyData(of: serverCertificate),
+        pinnedKeys.contains(serverKey)
+    else {
+        return (.cancelAuthenticationChallenge, nil)
+    }
+
+    return (.useCredential, URLCredential(trust: trust))
+}
+```
+
+If pinning fails, the check throws an `IoException` with the message "Certificate pinning failed for <host>".
+
+Errors thrown by any Swift `Loader` reach the caller as a generic `KotlinException` error, not as their original type. Throw `IoException(message:cause:).asError()`, like the sample does, if callers should be able to catch them as `IoException`.
 
 ### Kotlin Multiplatform Projects
 
