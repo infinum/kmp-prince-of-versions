@@ -142,11 +142,13 @@ For changed logic, walk through these inputs and say which ones the PR handles o
   - Don't hard-code `Dispatchers.Main`. It isn't available in JVM tests or every desktop setup.
   - Don't use `GlobalScope`, or a scope the library starts but never cancels.
 - **Errors.** These are the exception types each platform currently throws:
-  - All platforms: network failures throw `IoException`. When no entry satisfies its requirements, the check throws `RequirementsNotSatisfiedException`.
+  - All platforms: when no entry satisfies its requirements, the check throws `RequirementsNotSatisfiedException`.
+  - Android and iOS: network failures throw `IoException`.
+  - JVM: network failures throw a raw `java.io.IOException`. `JvmDefaultLoader` doesn't wrap it, and `JvmPrinceOfVersionsTest` expects it for an HTTP 404.
   - iOS: other failures are wrapped in `ConfigurationException`, which exists only in `iosMain`.
   - Android and JVM: config errors throw `IllegalArgumentException`, `IllegalStateException` or a raw `JSONException` from the parser. There is no `ConfigurationException` on these platforms.
 
-  Don't ask an Android or JVM PR to throw `ConfigurationException`. Do flag a new failure path that lets a raw `java.io.IOException`, `NumberFormatException` or `ClassCastException` escape, or lets a raw `JSONException` escape from somewhere other than the parsers.
+  Don't ask an Android or JVM PR to throw `ConfigurationException`. Do flag a new failure path that lets a raw `NumberFormatException` or `ClassCastException` escape, lets a raw `JSONException` escape from somewhere other than the parsers, or lets a raw `java.io.IOException` escape on Android.
 - **Android:** keep only the application `Context`, never an Activity. No main-thread disk or network I/O. Read `longVersionCode` correctly on API levels below and above 28.
 - **Kotlin:** no `!!` in library code; no `lateinit` that can be read before it's set; `toInt()` on unbounded input; platform `Map`/`NSDictionary` values cast without a type check.
 
@@ -187,6 +189,7 @@ For changed logic, walk through these inputs and say which ones the PR handles o
 - Large parts of the Android and JVM code are parallel copies. Keep them in sync, but don't ask for the full merge in an unrelated PR.
 - detekt doesn't lint tests or samples.
 - Android and JVM have no shared config-error type (see "Errors" in section 3).
+- The JVM default loader throws a raw `java.io.IOException` for network failures, not `IoException` like Android and iOS. README.md's "Network errors are thrown as `IoException` across all platforms" is wrong for JVM. Don't flag it in an unrelated PR. A PR that wraps it changes the JVM exception contract and must update `JvmPrinceOfVersionsTest`.
 
 ### Current divergences from native
 
