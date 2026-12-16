@@ -18,8 +18,8 @@ import Security
 /// It only loads `https` URLs and rejects redirects to anything else, so the pinning
 /// can't be skipped by an `http` URL.
 ///
-/// Every error is thrown as the library's `IoException`, so callers handle a pinning
-/// failure like any other network error.
+/// Every error except cancellation is thrown as the library's `IoException`, so callers
+/// handle a pinning failure like any other network error.
 ///
 /// Example usage:
 /// ```swift

@@ -190,7 +190,7 @@ let loader = PinnedCertificateLoader(url: url)
 let result = try await pov.checkForUpdates(source: loader)
 ```
 
-Keep your `.cer`, `.crt` or `.der` files in the app bundle, as before. One difference: the native library only compared public keys, while `PinnedCertificateLoader` also requires the certificate to pass the system's normal trust checks. A self-signed certificate that the device doesn't trust is now rejected.
+Keep your `.cer`, `.crt` or `.der` files in the app bundle, as before. One difference: the native library only compared public keys, while `PinnedCertificateLoader` also requires the certificate to pass the system's normal trust checks. A self-signed certificate that the device doesn't trust is now rejected. If your server uses a self-signed or private CA certificate, set your bundled certificates as anchors with `SecTrustSetAnchorCertificates` in the delegate, before `SecTrustEvaluateWithError`.
 
 ### 4. Update Response Handling
 

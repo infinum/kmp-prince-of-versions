@@ -351,7 +351,7 @@ let result = try await princeOfVersions.checkForUpdates(source: loader)
 
 It works like `shouldPinCertificates` in the native iOS library. It reads every `.cer`, `.crt` and `.der` file in the app bundle, and only accepts the server if its certificate has the same public key as one of them. Unlike the native library, the certificate must also pass the system's normal trust checks.
 
-It only loads `https` URLs and rejects redirects to `http`, so the pinning can't be skipped. Every error is thrown as `IoException`, so you handle a pinning failure like any other network error.
+It only loads `https` URLs and rejects redirects to `http`, so the pinning can't be skipped. Every error except cancellation is thrown as `IoException`, so you handle a pinning failure like any other network error.
 
 The pinning happens in the session delegate (simplified, the sample also records why it stopped the request):
 
