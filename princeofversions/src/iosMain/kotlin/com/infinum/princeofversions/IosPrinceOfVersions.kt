@@ -33,8 +33,17 @@ internal class PrinceOfVersionsImpl(
         checkForUpdatesUseCase.checkForUpdates(source)
 }
 
-internal fun createPrinceOfVersions(
-    princeOfVersionsComponents: PrinceOfVersionsComponents,
+/**
+ * Creates a [PrinceOfVersions] instance from custom components.
+ *
+ * Use [PrinceOfVersionsComponents.Builder] to combine several custom components, for example
+ * a custom requirement checker and a custom storage.
+ *
+ * @param princeOfVersionsComponents A configured [PrinceOfVersionsComponents] instance.
+ */
+@ObjCName("makePrinceOfVersions")
+public fun createPrinceOfVersions(
+    @ObjCName("components") princeOfVersionsComponents: PrinceOfVersionsComponents,
 ): PrinceOfVersions =
     with(princeOfVersionsComponents) {
         val applicationConfiguration = IosApplicationConfiguration(versionProvider = versionProvider)
@@ -98,27 +107,15 @@ public suspend fun PrinceOfVersions.checkForUpdatesFromUrl(
     @ObjCName("username") username: String? = null,
     @ObjCName("password") password: String? = null,
     @ObjCName("timeout") networkTimeout: Duration = DEFAULT_NETWORK_TIMEOUT,
-): UpdateResult = try {
-    checkForUpdates(
-        source = provideDefaultLoader(
-            url = url,
-            username = username,
-            password = password,
-            networkTimeout = networkTimeout,
-            headers = headers,
-        ),
-    )
-} catch (e: CancellationException) {
-    throw e
-} catch (e: IllegalStateException) {
-    throw ConfigurationException(e.message ?: "Invalid configuration", e)
-} catch (e: RequirementsNotSatisfiedException) {
-    throw e
-} catch (e: IoException) {
-    throw e
-} catch (t: Throwable) {
-    throw ConfigurationException(t.message ?: "Unexpected error", t)
-}
+): UpdateResult = checkForUpdatesMappingErrors(
+    source = provideDefaultLoader(
+        url = url,
+        username = username,
+        password = password,
+        networkTimeout = networkTimeout,
+        headers = headers,
+    ),
+)
 
 public class ConfigurationException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
@@ -151,4 +148,22 @@ public fun princeOfVersionsWithCustomCheckers(
         .withRequirementCheckers(map, keepDefaultCheckers)
         .build()
     return createPrinceOfVersions(components)
+}
+
+/**
+ * Runs the check and maps its errors to the ones `checkForUpdatesFromUrl` declares for Swift.
+ */
+internal suspend fun PrinceOfVersions.checkForUpdatesMappingErrors(source: Loader): UpdateResult = try {
+    checkForUpdates(source = source)
+} catch (e: CancellationException) {
+    throw e
+} catch (e: RequirementsNotSatisfiedException) {
+    // Must come before IllegalStateException, which it extends.
+    throw e
+} catch (e: IllegalStateException) {
+    throw ConfigurationException(e.message ?: "Invalid configuration", e)
+} catch (e: IoException) {
+    throw e
+} catch (t: Throwable) {
+    throw ConfigurationException(t.message ?: "Unexpected error", t)
 }
