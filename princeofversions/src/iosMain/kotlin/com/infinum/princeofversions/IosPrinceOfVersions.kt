@@ -33,8 +33,17 @@ internal class PrinceOfVersionsImpl(
         checkForUpdatesUseCase.checkForUpdates(source)
 }
 
-internal fun createPrinceOfVersions(
-    princeOfVersionsComponents: PrinceOfVersionsComponents,
+/**
+ * Creates a [PrinceOfVersions] instance from custom components.
+ *
+ * Use [PrinceOfVersionsComponents.Builder] to combine several custom components, for example
+ * a custom requirement checker and a custom storage.
+ *
+ * @param princeOfVersionsComponents A configured [PrinceOfVersionsComponents] instance.
+ */
+@ObjCName("makePrinceOfVersions")
+public fun createPrinceOfVersions(
+    @ObjCName("components") princeOfVersionsComponents: PrinceOfVersionsComponents,
 ): PrinceOfVersions =
     with(princeOfVersionsComponents) {
         val applicationConfiguration = IosApplicationConfiguration(versionProvider = versionProvider)
