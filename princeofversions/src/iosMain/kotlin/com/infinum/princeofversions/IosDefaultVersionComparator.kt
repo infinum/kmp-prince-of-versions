@@ -19,6 +19,8 @@ internal class IosDefaultVersionComparator : VersionComparator {
             { it.version.major },
             { it.version.minor },
             { it.version.patch },
+            // The build has no leading zeros, so the longer one is the bigger number.
+            { it.build.length },
             { it.build },
         )
     }
