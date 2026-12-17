@@ -15,6 +15,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.system.measureTimeMillis
@@ -41,6 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -60,10 +62,13 @@ class JvmDefaultLoaderTest {
 
     @After
     fun cleanup() {
-        mockWebServer.shutdown()
-        // The loaders' dispatcher is shared by the whole process, so a read that a test leaves blocked would make
-        // a later test fail for the wrong reason. Failing here names the test that left it.
-        runBlocking { awaitHttpDispatcherIdle("after the test") }
+        try {
+            mockWebServer.shutdown()
+        } finally {
+            // The loaders' dispatcher is shared by the whole process, so a read that a test leaves blocked would make
+            // a later test fail for the wrong reason. Failing here names the test that left it.
+            runBlocking { awaitHttpDispatcherIdle("after the test") }
+        }
     }
 
     @Test
@@ -279,7 +284,8 @@ class JvmDefaultLoaderTest {
             assertTrue(thread.name.startsWith("DefaultDispatcher-worker-"), "Connection was configured on ${thread.name}")
             assertTrue(
                 call.stack.any { it.className.startsWith("kotlinx.coroutines.internal.LimitedDispatcher") },
-                "Connection should be configured on a limitedParallelism view, but the stack was ${call.stack}",
+                "Connection should be configured on a limitedParallelism view. `LimitedDispatcher` is a kotlinx.coroutines " +
+                    "internal class, so if kotlinx.coroutines was updated, check if it was renamed. The stack was ${call.stack}",
             )
         }
     }
@@ -347,13 +353,14 @@ class JvmDefaultLoaderTest {
     fun `readTextAndDisconnect should not open a connection when the caller is already cancelled`() {
         val connection = BlockingConnectConnection()
         connection.releaseConnect.countDown()
-        val opened = AtomicBoolean(false)
+        val openedForCancelled = AtomicBoolean(false)
+        val openedForActive = AtomicBoolean(false)
 
         runBlocking {
             val job = launch {
                 cancel()
                 readTextAndDisconnect {
-                    opened.set(true)
+                    openedForCancelled.set(true)
                     connection
                 }
             }
@@ -362,10 +369,43 @@ class JvmDefaultLoaderTest {
 
             // The read runs on its own, so wait for it to end: the slots are all free again once it has.
             awaitHttpDispatcherIdle("after the cancelled read")
-        }
+            assertFalse(openedForCancelled.get(), "No connection should be opened once the caller is cancelled")
 
-        assertFalse(opened.get(), "No connection should be opened once the caller is cancelled")
-        assertEquals(1, connection.connectStarted.count, "No connection should be made once the caller is cancelled")
+            // The same read for a caller that is still there does open its connection, so the check above can't
+            // pass just because the read never ran.
+            val text = withTimeout(5.seconds) {
+                readTextAndDisconnect {
+                    openedForActive.set(true)
+                    connection
+                }
+            }
+            assertEquals("ok", text)
+            assertTrue(openedForActive.get(), "The read should open the connection of a caller that is still there")
+        }
+    }
+
+    @Test
+    fun `readTextAndDisconnect should throw the failure to open the connection and not leave the caller suspended`() {
+        runBlocking {
+            val failure = withTimeout(5.seconds) {
+                assertFailsWith<IOException> { readTextAndDisconnect { throw IOException("cannot open") } }
+            }
+            assertEquals("cannot open", failure.message)
+        }
+    }
+
+    @Test
+    fun `jvmDefaultLoader should throw IOException when the connection can't be created and not leave the caller suspended`() {
+        // `foo` passes URI parsing but isn't a protocol a URL can be made of, so building the connection fails.
+        val loader = JvmDefaultLoader(
+            url = "foo://bar",
+            username = null,
+            password = null,
+            networkTimeout = 60.seconds,
+        )
+        runBlocking {
+            withTimeout(5.seconds) { assertFailsWith<IOException> { loader.load() } }
+        }
     }
 
     @Test
@@ -756,23 +796,32 @@ class JvmDefaultLoaderTest {
 
     /**
      * Waits until every slot of the loaders' dispatcher is free, by running a task in each slot at once. A read that
-     * an earlier test left blocked makes this fail instead of letting the test pass for the wrong reason.
+     * an earlier test left blocked makes this fail instead of letting the test pass for the wrong reason. The failure
+     * lists the blocked reads, taken when the wait gave up, as they are gone again once they free their slot.
      */
     private suspend fun awaitHttpDispatcherIdle(moment: String) {
         val running = CountDownLatch(HTTP_PARALLELISM)
-        val freeSlots = coroutineScope {
-            List(HTTP_PARALLELISM) {
-                async(httpDispatcher) {
-                    running.countDown()
-                    running.await(10, TimeUnit.SECONDS)
-                }
-            }.awaitAll()
+        val blockedReads = AtomicReference<String?>()
+        // Not children of the caller: a probe that is stuck in the queue must not be able to hold the test up.
+        val probeScope = CoroutineScope(Dispatchers.Default)
+        val probes = List(HTTP_PARALLELISM) {
+            probeScope.async(httpDispatcher) {
+                running.countDown()
+                running.await(10, TimeUnit.SECONDS).also { allRunning -> if (!allRunning) blockedReads.compareAndSet(null, describeBlockedReads()) }
+            }
         }
-        if (!freeSlots.all { it }) {
-            val blocked = Thread.getAllStackTraces().filterValues { stack -> stack.any { it.className.contains("CancellableHttpRead") } }
-            fail("Every HTTP slot should be free $moment, but a read is still blocked: " + blocked.values.joinToString { stack -> stack.take(12).joinToString(" < ") })
+        // The probes wait at most 10 s, but one stuck behind a blocked read only starts once that read ends.
+        val freeSlots = withTimeoutOrNull(12.seconds) { probes.awaitAll() }
+        probes.forEach { it.cancel() }
+        if (freeSlots?.all { it } != true) {
+            fail("Every HTTP slot should be free $moment, but a read is still blocked: ${blockedReads.get() ?: describeBlockedReads()}")
         }
     }
+
+    private fun describeBlockedReads(): String = Thread.getAllStackTraces()
+        .filterValues { stack -> stack.any { it.className.contains("CancellableHttpRead") } }
+        .values
+        .joinToString { stack -> stack.take(12).joinToString(" < ") }
 
     /**
      * Blocks every slot of the loaders' dispatcher with a load that waits for response headers, then runs [block].

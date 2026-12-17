@@ -121,7 +121,10 @@ internal suspend fun readTextAndDisconnect(openConnection: () -> HttpURLConnecti
 
 /**
  * Opens the connection, connects and reads the body as text while [keepReading]. Returns an empty string if the
- * caller went away first. The connection is stored in [opened] as soon as it exists, before the first check of
+ * caller went away first.
+ *
+ * [keepReading] is checked before [openConnection] is called, so a caller that is already gone opens no connection.
+ * That first check must stay. The connection is stored in [opened] as soon as it exists, before the next check of
  * [keepReading], so a cancellation that arrives from then on can disconnect it.
  */
 private fun readResponse(
