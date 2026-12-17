@@ -275,6 +275,165 @@ class IosConfigurationParserTest {
         assertEquals(mapOf("k1" to "v1", "k2" to "v2"), config.metadata)
     }
 
+    // -------------------- JSON null handling --------------------
+
+    @Test
+    fun ios2_null_falls_back_to_ios_key() {
+        val json = """
+            {
+              "ios2": null,
+              "ios": { "minimum_version": "1.2.3",
+                       "latest_version": { "version": "2.4.5", "notification_type": "ALWAYS" } }
+            }
+        """.trimIndent()
+
+        val config = parser().parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = "2.4.5",
+            optionalNotificationType = NotificationType.ALWAYS,
+            metadata = emptyMap(),
+            requirements = emptyMap(),
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun ios2_null_and_ios_null_is_treated_as_missing() {
+        val json = """{ "ios2": null, "ios": null }"""
+        val exception = assertFailsWith<ConfigurationException> {
+            parser().parse(json)
+        }
+        assertEquals("Config resource does not contain ios key", exception.message)
+    }
+
+    @Test
+    fun ios2_null_falls_back_to_ios_array() {
+        val json = """
+            {
+              "ios2": null,
+              "ios": [ { "required_version": "1.2.3", "last_version_available": "2.4.5" } ]
+            }
+        """.trimIndent()
+
+        val config = parser().parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = "2.4.5",
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap(),
+        )
+        assertEquals(expected, config)
+    }
+
+    // iOS-only leniency (pre-existing): the iOS parser skips any non-dictionary array entry, including null.
+    // The Android and JVM parsers throw instead, like native Android Prince of Versions. Native iOS decodes the key with
+    // `try?`, so a null entry anywhere in the ios2/ios array (also after a feasible entry) makes the whole array decode
+    // to nil and the key counts as missing, then it falls back via `ios ?? ios2`. KMP iOS skips a null entry it reaches,
+    // and like Android and JVM it stops at the first feasible entry, so a null after that entry is never read.
+    @Test
+    fun ios2_array_null_elements_are_skipped_on_ios_only() {
+        val json = """
+            {
+              "ios2": [
+                null,
+                { "required_version": "1.2.3", "last_version_available": "2.4.5" }
+              ]
+            }
+        """.trimIndent()
+
+        val config = parser().parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = "2.4.5",
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap(),
+        )
+        assertEquals(expected, config)
+    }
+
+    // iOS-only leniency: a null entry that is reached after an infeasible entry is skipped and the search continues.
+    // Android and JVM throw JSONException here. Native iOS decodes the ios2 array with `try?`, so the whole key would
+    // count as missing and native would fall back via `ios ?? ios2`.
+    @Test
+    fun ios2_array_null_element_after_infeasible_entry_is_skipped_on_ios_only() {
+        // simulated requirement checker will only pass "13", so entry 0 (requires "21") is infeasible
+        val reqChecker = object : RequirementChecker {
+            override fun checkRequirements(value: String?): Boolean = (value == "13")
+        }
+        val checkers = mapOf(SystemVersionRequirementChecker.KEY to reqChecker)
+
+        val json = """
+            {
+              "ios2": [
+                { "required_version": "9.9.9", "requirements": { "required_os_version": "21" } },
+                null,
+                { "required_version": "1.2.3", "last_version_available": "2.4.5" }
+              ]
+            }
+        """.trimIndent()
+
+        val config = parser(checkers).parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = "2.4.5",
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap(),
+        )
+        assertEquals(expected, config)
+    }
+
+    // A null required_os_version is dropped and the entry stays feasible. Native iOS does the same: it decodes
+    // requiredOSVersion separately with `try?` (null becomes nil) and skips that key in its dynamic-key loop.
+    @Test
+    fun ios2_null_requirement_value_is_dropped_and_update_is_not_skipped() {
+        val json = """
+            {
+              "ios2": {
+                "required_version": "1.2.3",
+                "requirements": { "required_os_version": null }
+              }
+            }
+        """.trimIndent()
+
+        val config = parser().parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap(),
+        )
+        assertEquals(expected, config)
+    }
+
+    // A null custom requirement is dropped, like the KMP Android and JVM parsers. Native iOS keeps it as NSNull, then
+    // calls the registered checker with NSNull, or treats the entry as not feasible if no checker is registered.
+    @Test
+    fun ios2_mixed_null_and_valid_requirements_keep_only_valid_one() {
+        val json = """
+            {
+              "ios2": {
+                "required_version": "1.2.3",
+                "requirements": { "required_os_version": "13", "custom_requirement": null }
+              }
+            }
+        """.trimIndent()
+
+        val config = parser().parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = mapOf("required_os_version" to "13"),
+        )
+        assertEquals(expected, config)
+    }
+
     // -------------------- helpers --------------------
 
     private object AlwaysTrueRequirementChecker : RequirementChecker {

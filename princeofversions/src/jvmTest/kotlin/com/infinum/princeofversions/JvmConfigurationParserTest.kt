@@ -321,6 +321,130 @@ class JvmConfigurationParserTest {
     }
 
     @Test
+    fun nullJvmKeyIsTreatedAsMissing() {
+        val json = """
+            {
+                "jvm": null,
+                "android": { "required_version": 123 }
+            }
+        """.trimIndent()
+        val exception = assertFailsWith<IllegalStateException> {
+            parser.parse(json)
+        }
+        assertEquals("Config resource does not contain jvm key", exception.message)
+    }
+
+    @Test
+    fun nonObjectArrayElementsFail() {
+        // Like the Android parser, every array entry must be an object; JSON null entries are not skipped.
+        listOf(
+            """{ "jvm": [ null, { "required_version": "1.2.3" } ] }""",
+            """{ "jvm": [ null ] }""",
+            """{ "jvm": [ "not an object", { "required_version": "1.2.3" } ] }""",
+        ).forEach { json ->
+            assertFailsWith<JSONException>(json) {
+                parser.parse(json)
+            }
+        }
+    }
+
+    @Test
+    fun nullArrayElementAfterFeasibleUpdateIsNotRead() {
+        // Like native Prince of Versions, parsing stops at the first feasible update, so later entries are never read.
+        val json = """{ "jvm": [ { "required_version": "1.2.3" }, null ] }"""
+        val config = parser.parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun nullArrayElementAfterInfeasibleUpdateFails() {
+        // Entry 0 is infeasible (the mock JVM version is 11), so the null entry is reached and getJSONObject throws.
+        val json = """
+            {
+                "jvm": [
+                    { "required_version": "9.9.9", "requirements": { "required_jvm_version": "99" } },
+                    null
+                ]
+            }
+        """.trimIndent()
+        assertFailsWith<JSONException> {
+            parser.parse(json)
+        }
+    }
+
+    @Test
+    fun nullArrayElementAfterInfeasibleAndFeasibleUpdatesIsNotRead() {
+        // Entry 0 is infeasible because the mock JVM version is 11.
+        val json = """
+            {
+                "jvm": [
+                    { "required_version": "9.9.9", "requirements": { "required_jvm_version": "99" } },
+                    { "required_version": "1.2.3" },
+                    null
+                ]
+            }
+        """.trimIndent()
+        val config = parser.parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun nullRequirementValueIsDroppedAndUpdateIsNotSkipped() {
+        val json = """
+            {
+                "jvm": {
+                    "required_version": "1.2.3",
+                    "requirements": { "required_jvm_version": null }
+                }
+            }
+        """.trimIndent()
+        val config = parser.parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun mixedNullAndValidRequirementsKeepOnlyValidOne() {
+        val json = """
+            {
+                "jvm": {
+                    "required_version": "1.2.3",
+                    "requirements": { "required_jvm_version": 8, "custom_requirement": null }
+                }
+            }
+        """.trimIndent()
+        val config = parser.parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = mapOf("required_jvm_version" to "8")
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
     fun checkRequirementsNotSatisfiedInArrayThrowsException() {
         val checker = MockJvmVersionRequirementChecker(7) // JVM 7 - doesn't satisfy JVM 8 or 11 requirements
         val requirements: Map<String, RequirementChecker> = mapOf(JvmVersionRequirementChecker.KEY to checker)

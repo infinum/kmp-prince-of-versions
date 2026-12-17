@@ -31,7 +31,7 @@ internal class AndroidConfigurationParser(
         val optionalVersion: Long? = null,
         val optionalNotificationType: NotificationType = NotificationType.ONCE,
         val updateMetadata: Map<String, String?> = emptyMap(),
-        val requirements: Map<String, String?> = emptyMap(),
+        val requirements: Map<String, String> = emptyMap(),
     )
 
     override fun parse(value: String): PrinceOfVersionsConfig {
@@ -43,8 +43,8 @@ internal class AndroidConfigurationParser(
         val rootMeta = data.optJSONObject(META)?.let { jsonObjectToMap(it) } ?: emptyMap()
 
         val androidKey = when {
-            data.has(ANDROID_KEY) -> ANDROID_KEY
-            data.has(ANDROID_FALLBACK_KEY) -> ANDROID_FALLBACK_KEY
+            !data.isNull(ANDROID_KEY) -> ANDROID_KEY
+            !data.isNull(ANDROID_FALLBACK_KEY) -> ANDROID_FALLBACK_KEY
             else -> error("Config resource does not contain android key")
         }
 
@@ -114,7 +114,7 @@ internal class AndroidConfigurationParser(
         )
     }
 
-    private fun parseAndCheckRequirements(update: JSONObject): Map<String, String?>? {
+    private fun parseAndCheckRequirements(update: JSONObject): Map<String, String>? {
         val requirements = update.optJSONObject(REQUIREMENTS)?.let { parseRequirements(it) } ?: emptyMap()
         if (requirements.isNotEmpty() && !requirementsProcessor.areRequirementsSatisfied(requirements)) {
             return null
@@ -152,14 +152,21 @@ internal class AndroidConfigurationParser(
         }
     }
 
-    private fun parseRequirements(requirementsJson: JSONObject): Map<String, String?> {
-        val requirements = mutableMapOf<String, String?>()
+    private fun parseRequirements(requirementsJson: JSONObject): Map<String, String> {
+        val requirements = mutableMapOf<String, String>()
         for (key in requirementsJson.keys()) {
-            requirements[key] = if (requirementsJson.isNull(key)) null else requirementsJson[key].toString()
+            // JSON null requirements are dropped, matching native Prince of Versions behaviour.
+            if (!requirementsJson.isNull(key)) {
+                requirements[key] = requirementsJson[key].toString()
+            }
         }
         return requirements
     }
 
+    /**
+     * Converts a JSON object (used for `meta`) to a map. JSON null values are kept as null entries,
+     * matching native Prince of Versions behaviour.
+     */
     internal fun jsonObjectToMap(jsonObject: JSONObject?): Map<String, String?> {
         val map = mutableMapOf<String, String?>()
         if (jsonObject == null) return map
