@@ -329,8 +329,8 @@ class IosConfigurationParserTest {
 
     // iOS-only leniency (pre-existing): the iOS parser skips any non-dictionary array entry, including null.
     // The Android and JVM parsers throw instead, like native Android Prince of Versions. Native iOS decodes the key with
-    // `try?`, so one null entry makes the whole ios2/ios array decode to nil and the key counts as missing.
-    // KMP iOS skips only the null entry.
+    // `try?`, so a null entry anywhere in the ios2/ios array (also after a feasible entry) makes the whole array decode
+    // to nil and the key counts as missing, then it falls back via `ios ?? ios2`. KMP iOS skips the null entry.
     @Test
     fun ios2_array_null_elements_are_skipped_on_ios_only() {
         val json = """
@@ -353,8 +353,32 @@ class IosConfigurationParserTest {
         assertEquals(expected, config)
     }
 
-    // A null requirement value is dropped, like the KMP Android and JVM parsers. Native iOS keeps it as NSNull, then
-    // calls the registered checker with NSNull, or treats the entry as not feasible if no checker is registered.
+    // iOS-only leniency: a null entry after a feasible entry is skipped too. Native iOS would treat the whole ios2 key
+    // as missing here.
+    @Test
+    fun ios2_array_null_element_after_feasible_entry_is_skipped_on_ios_only() {
+        val json = """
+            {
+              "ios2": [
+                { "required_version": "1.2.3", "last_version_available": "2.4.5" },
+                null
+              ]
+            }
+        """.trimIndent()
+
+        val config = parser().parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = "2.4.5",
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap(),
+        )
+        assertEquals(expected, config)
+    }
+
+    // A null required_os_version is dropped and the entry stays feasible. Native iOS does the same: it decodes
+    // requiredOSVersion separately with `try?` (null becomes nil) and skips that key in its dynamic-key loop.
     @Test
     fun ios2_null_requirement_value_is_dropped_and_update_is_not_skipped() {
         val json = """
@@ -377,6 +401,8 @@ class IosConfigurationParserTest {
         assertEquals(expected, config)
     }
 
+    // A null custom requirement is dropped, like the KMP Android and JVM parsers. Native iOS keeps it as NSNull, then
+    // calls the registered checker with NSNull, or treats the entry as not feasible if no checker is registered.
     @Test
     fun ios2_mixed_null_and_valid_requirements_keep_only_valid_one() {
         val json = """

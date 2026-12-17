@@ -440,7 +440,24 @@ class AndroidConfigurationParserTest {
     }
 
     @Test
+    fun nullArrayElementAfterInfeasibleUpdateFails() {
+        // Entry 0 is infeasible (the mock OS version is 21), so the null entry is reached and getJSONObject throws.
+        val json = """
+            {
+                "android2": [
+                    { "required_version": 999, "requirements": { "required_os_version": "99" } },
+                    null
+                ]
+            }
+        """.trimIndent()
+        assertFailsWith<JSONException> {
+            parser.parse(json)
+        }
+    }
+
+    @Test
     fun nullArrayElementAfterInfeasibleAndFeasibleUpdatesIsNotRead() {
+        // Entry 0 is infeasible because the mock OS version is 21.
         val json = """
             {
                 "android2": [

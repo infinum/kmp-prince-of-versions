@@ -364,7 +364,24 @@ class JvmConfigurationParserTest {
     }
 
     @Test
+    fun nullArrayElementAfterInfeasibleUpdateFails() {
+        // Entry 0 is infeasible (the mock JVM version is 11), so the null entry is reached and getJSONObject throws.
+        val json = """
+            {
+                "jvm": [
+                    { "required_version": "9.9.9", "requirements": { "required_jvm_version": "99" } },
+                    null
+                ]
+            }
+        """.trimIndent()
+        assertFailsWith<JSONException> {
+            parser.parse(json)
+        }
+    }
+
+    @Test
     fun nullArrayElementAfterInfeasibleAndFeasibleUpdatesIsNotRead() {
+        // Entry 0 is infeasible because the mock JVM version is 11.
         val json = """
             {
                 "jvm": [
