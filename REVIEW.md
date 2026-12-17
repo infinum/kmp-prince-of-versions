@@ -34,7 +34,7 @@ A claim about behaviour needs a `path:line` citation of the code that does it, n
 
 ## 1. Migration from the native libraries (highest priority)
 
-An app that swaps the native library for this one must keep working: same config file, same decisions, same saved state, or a difference that is written down. For every behaviour change, ask: **does an app migrating from native 4.x or native iOS now get a different result, and is that difference documented**? Android and JVM differences go in `README.md` (there is no separate Android migration guide). iOS differences go in `docs/IOS_MIGRATION_GUIDE.md`.
+An app that swaps the native library for this one must keep working: same config file, same decisions, same saved state, or a difference that is written down. For every behaviour change, ask: **does an app migrating from native 4.x or native iOS now get a different result, and is that difference documented**? Android differences go in `docs/ANDROID_MIGRATION_NOTES.md`, with a link from `README.md`. JVM has no native counterpart, so its behaviour goes in `README.md`. iOS differences go in `docs/IOS_MIGRATION_GUIDE.md`.
 
 ### Must match native
 
@@ -81,10 +81,11 @@ These describe native Android and native iOS, and KMP must match them. Treat a c
 Losing it shows a `ONCE` optional update again after the app migrates.
 
 - Native Android stores it in SharedPreferences: file `co.infinum.princeofversions.PREF_FILE`, key `PrinceOfVersions_LastNotifiedUpdate`, value `String.valueOf(int)`. The value can be the string `"null"`.
-  - KMP uses DataStore with the same name, which is a different file. Any migration must:
-    - parse with `toLongOrNull()` and skip bad values;
+  - KMP uses DataStore with the same name, which is a different file. `NativeSavedVersionMigration` (a DataStore migration in `AndroidStorage`) imports the native value. A change to it must keep these rules, and `docs/ANDROID_MIGRATION_NOTES.md` must still match:
+    - parse with `toLongOrNull()` and skip bad values, and never throw, since a failing migration fails every DataStore read;
     - never delete or rewrite the native file, which the planned Java module and remaining native users still read;
-    - run only while DataStore has no saved value, so a newer KMP value is never overwritten.
+    - run only while DataStore has no saved value, so a newer KMP value is never overwritten;
+    - never change the native file name and key or the DataStore file name and key. They are persisted on devices.
   - Create only one DataStore per file in the process. Two instances for the same file throw.
 - Native iOS stores one `Bool` per version in `NSUserDefaults.standardUserDefaults`, under `co.infinum.prince-of-versions.version-<major>.<minor>.<patch>-<build>`. KMP's `IosStorage` stores one string under `last_notified_version`. Flag any change to `IosStorage` that doesn't consider the native keys.
 
@@ -143,7 +144,7 @@ For changed logic, walk through these inputs and say which ones the PR handles o
   - Don't hard-code `Dispatchers.Main`. It isn't available in JVM tests or every desktop setup.
   - Don't use `GlobalScope`, or a scope the library starts but never cancels.
 - **Errors.** These are the exception types each platform currently throws:
-  - All platforms: when no entry satisfies its requirements, the check throws `RequirementsNotSatisfiedException`. On iOS, `checkForUpdatesFromUrl` currently wraps it in `ConfigurationException` (see "Current divergences from native"). `checkForUpdates` with a `Loader` throws it unwrapped.
+  - All platforms: when no entry satisfies its requirements, the check throws `RequirementsNotSatisfiedException`, unwrapped, from both `checkForUpdates` and `checkForUpdatesFromUrl`. On iOS, `checkForUpdatesMappingErrors` must keep rethrowing it before its `IllegalStateException` catch.
   - Android and iOS: network failures throw `IoException`.
   - JVM: network failures throw a raw `java.io.IOException`. `JvmDefaultLoader` doesn't wrap it, and `JvmPrinceOfVersionsTest` expects it for an HTTP 404.
   - iOS: other failures are wrapped in `ConfigurationException`, which exists only in `iosMain`.
@@ -172,8 +173,8 @@ For changed logic, walk through these inputs and say which ones the PR handles o
   - Check the minimums it forces on apps: compileSdk and AGP from the AAR metadata, minSdk, iOS deployment target, and the JVM bytecode level (the JVM artifact must stay Java 17 compatible).
   - Versions come from `gradle/libs.versions.toml`.
   - If it uses reflection, it may need consumer R8 rules (`consumerProguardFiles`). Those rules must keep only specific classes. No package-wide `-keep` and no global options such as `-dontobfuscate`.
-- **Versions and release.** A version bump must update all three places listed in `AGENTS.md`: `libs.versions.toml`, the `README.md` install snippets, and the URL and checksum in `Package.swift`. The minimum iOS version in `README.md` and the platforms in `Package.swift` must agree.
-- **Samples and docs.** If API used in `README.md`, `docs/IOS_MIGRATION_GUIDE.md` or a sample changes, those must change too. Code snippets in docs must compile against this PR's API, not an older one.
+- **Versions and release.** A version bump PR must update `prince-of-versions` in `libs.versions.toml` and the `README.md` install snippets. It must not change the URL and checksum in `Package.swift`: the Release iOS workflow writes them on a `release/v<version>` branch (see `docs/RELEASING.md`). Flag hand edits to them outside such a release branch. The minimum iOS version in `README.md` and the platforms in `Package.swift` must agree.
+- **Samples and docs.** If API used in `README.md`, `docs/IOS_MIGRATION_GUIDE.md`, `docs/ANDROID_MIGRATION_NOTES.md` or a sample changes, those must change too. Code snippets in docs must compile against this PR's API, not an older one.
 
 ## 5. Tests
 
@@ -196,10 +197,6 @@ For changed logic, walk through these inputs and say which ones the PR handles o
 
 `main` currently breaks these "Must match native" rules. Don't report them as findings in an unrelated PR. Do flag a PR that copies one of them into new code, or that changes the code without fixing it. A PR that fixes one should remove it from this list.
 
-- Android selects the root key with `has()`, not `isNull()`. `{"android2": null, "android": {...}}` fails instead of falling back to `android` (`AndroidConfigurationParser.parseRoot`).
-- iOS selects the root key by presence, not by whether it decodes (`IosConfigurationParser.parseRoot`, `hasKey`). `NSNull` and values of the wrong type count as present, so `{"ios2": null, "ios": [...]}` fails instead of using `ios`. Native iOS ignores a key that doesn't decode.
-- Android passes a requirement whose value is JSON `null` to the checker instead of dropping it (`AndroidConfigurationParser.parseRequirements`). JVM already drops it.
-- iOS: `checkForUpdatesFromUrl` catches `IllegalStateException` before `RequirementsNotSatisfiedException`. Swift therefore receives `ConfigurationException`, and the root metadata is lost (`IosPrinceOfVersions.kt`).
-- iOS: `VersionParser.parseWithBuild` throws on a dotted build (`1.2.3-45.1`) and on a build larger than `Int`. The installed app version can therefore make the check fail.
-- Saved notification state isn't migrated from native. Android reads only its DataStore file (`AndroidStorage`). iOS reads only `last_notified_version` (`IosStorage`).
+- iOS selects the root key by whether it is present and not `NSNull`, not by whether it decodes (`IosConfigurationParser.parseRoot`, `hasNonNull`). A value of the wrong type counts as present, so `{"ios2": "x", "ios": [...]}` fails instead of using `ios`. Native iOS ignores a key that doesn't decode.
+- iOS saved notification state isn't migrated from native. `IosStorage` reads only `last_notified_version`, not the native per-version keys.
 - iOS: `checkForUpdatesFromUrl` takes `networkTimeout: Duration`, which Swift sees as a bit-encoded `Int64` (see "What Swift and Objective-C see").

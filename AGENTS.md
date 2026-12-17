@@ -32,9 +32,9 @@ KMP Prince of Versions is an Infinum Kotlin Multiplatform **library** (Maven Cen
 - **Each platform source set** exposes the public API under the **same names** with a different version type, through typealiases (`PrinceOfVersions`, `UpdateResult`, `Storage`, `ConfigurationParser`, `VersionComparator`, ...):
   - Android: `Long` (version code)
   - iOS and JVM: `String`
-- **Factory functions differ by platform.** Android and JVM use `PrinceOfVersions(...)`. iOS uses `createPrinceOfVersions()` and `princeOfVersionsWith...(...)`, all exported to Swift and Objective-C as `makePrinceOfVersions`. Swift calls iOS top-level functions through the file's class (`IosPrinceOfVersionsKt`, `IosStorageKt`, `IosDefaultVersionComparatorKt`). Objective-C uses the same classes with the framework's `POV` prefix (`POVIosPrinceOfVersionsKt`, `POVIosStorageKt`, `POVIosDefaultVersionComparatorKt`). Renaming such a file or moving a public function to another file breaks both.
+- **Factory functions differ by platform.** Android and JVM use `PrinceOfVersions(...)`. iOS uses `createPrinceOfVersions()`, `createPrinceOfVersions(components)` (takes a `PrinceOfVersionsComponents` from its `Builder`) and `princeOfVersionsWith...(...)`, all exported to Swift and Objective-C as `makePrinceOfVersions`. Swift calls iOS top-level functions through the file's class (`IosPrinceOfVersionsKt`, `IosStorageKt`, `IosDefaultVersionComparatorKt`). Objective-C uses the same classes with the framework's `POV` prefix (`POVIosPrinceOfVersionsKt`, `POVIosStorageKt`, `POVIosDefaultVersionComparatorKt`). Renaming such a file or moving a public function to another file breaks both.
 - **Platform defaults:**
-  - Android: `AndroidDefaultLoader` (`HttpURLConnection`), `AndroidStorage` (DataStore Preferences), parsing with the platform's `org.json`
+  - Android: `AndroidDefaultLoader` (`HttpURLConnection`), `AndroidStorage` (DataStore Preferences), parsing with the platform's `org.json`. `AndroidStorage` imports the last notified version from the native library's SharedPreferences file once (`NativeSavedVersionMigration.kt`, described in `docs/ANDROID_MIGRATION_NOTES.md`). The DataStore file name and key and the native file name and key are persisted on devices: never rename or merge them.
   - JVM: `JvmDefaultLoader` (`HttpURLConnection`), `JvmStorage` (`java.util.prefs.Preferences`), parsing with the `org.json` dependency
   - iOS: `IosDefaultLoader` (`NSURLSession`), `IosStorage` (`NSUserDefaults`), version parsing in `Version`/`VersionParser`
 - `RequirementChecker` is an `expect interface` with an `actual` per platform (`-Xexpect-actual-classes` is on). `provideDefaultLoader` is an `internal expect fun`.
@@ -68,12 +68,12 @@ The current Android and JVM API isn't Java-friendly yet: `checkForUpdatesFromUrl
   - `kotlin.test` and `kotlinx-coroutines-test` everywhere.
   - JVM and Android host tests use JUnit 4 (`@RunWith(JUnit4::class)` where needed) and OkHttp `MockWebServer` for loader tests. There is no Robolectric.
   - Android's built-in `org.json` is only a stub in host tests, so `androidHostTest` depends on the real `org.json` library (`libs.json`). Keep that dependency for any test that parses JSON.
-  - Shared fakes live in `commonTest/.../mocks`. Reuse them before writing new ones.
+  - Shared fakes live in `commonTest/.../mocks`. Reuse them before writing new ones. Platform-only fakes sit in that platform's test source set (for example `FakeSharedPreferences` in `androidHostTest`).
   - JSON fixtures are in `jvmTest/resources` and `androidHostTest/resources`.
-- The library version appears in three places that must stay in sync:
-  - `prince-of-versions` in `gradle/libs.versions.toml` (Maven coordinates and the Android sample's `versionName`)
-  - the install snippets in `README.md`
-  - the release URL and checksum in `Package.swift` (the checksum comes from the released XCFramework zip)
+- Releasing (see `docs/RELEASING.md`):
+  - A version bump PR changes `prince-of-versions` in `gradle/libs.versions.toml` (Maven coordinates and the Android sample's `versionName`) and the install snippets in `README.md`.
+  - Don't edit the URL and checksum in `Package.swift` by hand. The Release iOS workflow (`.github/workflows/release_ios.yml`, started by hand on `main`) builds the XCFramework, writes them, commits them to a `release/v<version>` branch and publishes the release. A PR from that branch brings the change into `main`.
+  - The Maven artifact is published separately.
 - PRs follow `.github/pull_request_template.md`. Keep them small and focused, per `CONTRIBUTING.md`.
 
 ## Don't touch
