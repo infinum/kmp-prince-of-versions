@@ -439,6 +439,28 @@ class AndroidConfigurationParserTest {
         assertEquals(expected, config)
     }
 
+    @Test
+    fun nullArrayElementAfterInfeasibleAndFeasibleUpdatesIsNotRead() {
+        val json = """
+            {
+                "android2": [
+                    { "required_version": 999, "requirements": { "required_os_version": "99" } },
+                    { "required_version": 123 },
+                    null
+                ]
+            }
+        """.trimIndent()
+        val config = parser.parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = 123L,
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
     private class MockSystemVersionRequirementChecker(
         private val deviceSdkVersion: Int
     ) : RequirementChecker {

@@ -328,8 +328,9 @@ class IosConfigurationParserTest {
     }
 
     // iOS-only leniency (pre-existing): the iOS parser skips any non-dictionary array entry, including null.
-    // The Android and JVM parsers throw instead, like native Android Prince of Versions. Native iOS also fails here,
-    // so this is a deliberate difference from native iOS.
+    // The Android and JVM parsers throw instead, like native Android Prince of Versions. Native iOS decodes the key with
+    // `try?`, so one null entry makes the whole ios2/ios array decode to nil and the key counts as missing.
+    // KMP iOS skips only the null entry.
     @Test
     fun ios2_array_null_elements_are_skipped_on_ios_only() {
         val json = """
@@ -352,8 +353,8 @@ class IosConfigurationParserTest {
         assertEquals(expected, config)
     }
 
-    // A null requirement value is dropped, like the KMP Android and JVM parsers. Native iOS fails on a null custom
-    // requirement, so on this case iOS follows the Android parser, not native iOS.
+    // A null requirement value is dropped, like the KMP Android and JVM parsers. Native iOS keeps it as NSNull, then
+    // calls the registered checker with NSNull, or treats the entry as not feasible if no checker is registered.
     @Test
     fun ios2_null_requirement_value_is_dropped_and_update_is_not_skipped() {
         val json = """

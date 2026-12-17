@@ -349,6 +349,43 @@ class JvmConfigurationParserTest {
     }
 
     @Test
+    fun nullArrayElementAfterFeasibleUpdateIsNotRead() {
+        // Like native Prince of Versions, parsing stops at the first feasible update, so later entries are never read.
+        val json = """{ "jvm": [ { "required_version": "1.2.3" }, null ] }"""
+        val config = parser.parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
+    fun nullArrayElementAfterInfeasibleAndFeasibleUpdatesIsNotRead() {
+        val json = """
+            {
+                "jvm": [
+                    { "required_version": "9.9.9", "requirements": { "required_jvm_version": "99" } },
+                    { "required_version": "1.2.3" },
+                    null
+                ]
+            }
+        """.trimIndent()
+        val config = parser.parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = "1.2.3",
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
+    @Test
     fun nullRequirementValueIsDroppedAndUpdateIsNotSkipped() {
         val json = """
             {
