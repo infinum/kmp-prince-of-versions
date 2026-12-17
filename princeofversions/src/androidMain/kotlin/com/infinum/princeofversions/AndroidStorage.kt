@@ -12,6 +12,10 @@ import kotlinx.coroutines.flow.first
 
 /**
  * Name of the DataStore file. Changing it loses the saved version of apps that already use this library.
+ *
+ * It is the same string as the native library's SharedPreferences file name (`NATIVE_PREFERENCES_FILE_NAME` in
+ * `NativeSavedVersionMigration.kt`), because the DataStore was named after it. The two are separate on purpose,
+ * since each is fixed by what is already on devices: do not merge them.
  */
 private const val FILE_NAME = "co.infinum.princeofversions.PREF_FILE"
 

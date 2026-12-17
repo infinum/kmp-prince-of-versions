@@ -11,6 +11,10 @@ import androidx.datastore.preferences.core.Preferences
  * Kept here, apart from the DataStore names in `AndroidStorage.kt`, because the native library fixes it and it must
  * never change. It is persisted on devices: changing it makes the migration miss every saved version. Deleting the
  * migration deletes it too.
+ *
+ * It is the same string as the DataStore file name in `AndroidStorage.kt`, because the DataStore was named after
+ * the native file. The two are separate on purpose, since each is fixed by what is already on devices: do not
+ * merge them.
  */
 private const val NATIVE_PREFERENCES_FILE_NAME = "co.infinum.princeofversions.PREF_FILE"
 
