@@ -16,11 +16,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.system.measureTimeMillis
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -248,9 +250,10 @@ class JvmDefaultLoaderTest {
     }
 
     @Test
-    fun `jvmDefaultLoader should configure the connection on a daemon HTTP pool thread, not the caller's thread`() = runTest {
+    fun `jvmDefaultLoader should configure the connection on a daemon IO thread, not the caller's thread`() = runTest {
         mockWebServer.enqueue(MockResponse().setResponseCode(200))
         val threads = CopyOnWriteArrayList<Thread>()
+        val callerThread = Thread.currentThread()
 
         val loader = JvmDefaultLoader(
             url = mockWebServer.url("/").toString(),
@@ -263,30 +266,50 @@ class JvmDefaultLoaderTest {
 
         assertTrue(threads.isNotEmpty(), "Headers should be read while configuring the connection")
         threads.forEach { thread ->
-            assertTrue(thread.name.startsWith("PrinceOfVersions-http-"), "Connection was configured on ${thread.name}")
+            assertNotSame(callerThread, thread, "Connection was configured on the caller's thread")
             assertTrue(thread.isDaemon, "HTTP thread ${thread.name} should be a daemon thread")
         }
     }
 
     @Test
-    fun `jvmDefaultLoader should disconnect after a failed load, so the next load opens a new connection`() = runTest {
-        // The error body is left unread, so only `disconnect()` keeps the connection from being reused.
-        mockWebServer.enqueue(MockResponse().setResponseCode(404).setBody("not found"))
-        mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
+    fun `jvmDefaultLoader should disconnect after a failed load, so the next load opens a new connection`() {
+        ServerSocket(0).use { server ->
+            server.soTimeout = 5_000
+            runBlocking {
+                val loader = JvmDefaultLoader(
+                    url = "http://localhost:${server.localPort}/",
+                    username = null,
+                    password = null,
+                    networkTimeout = 60.seconds,
+                )
+                val failedConnectionClosed = CompletableDeferred<Unit>()
+                val serving = async(Dispatchers.IO) {
+                    server.accept().use { socket ->
+                        readRequestHead(socket)
+                        // The error body is left unread and the connection is offered for reuse, so only
+                        // `disconnect()` makes the client close it.
+                        socket.getOutputStream().apply {
+                            write("HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found".encodeToByteArray())
+                            flush()
+                        }
+                        assertClientClosesConnection(socket)
+                        failedConnectionClosed.complete(Unit)
+                    }
+                    server.accept().use { socket ->
+                        readRequestHead(socket)
+                        socket.getOutputStream().apply {
+                            write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".encodeToByteArray())
+                            flush()
+                        }
+                    }
+                }
 
-        val loader = JvmDefaultLoader(
-            url = mockWebServer.url("/").toString(),
-            username = null,
-            password = null,
-            networkTimeout = 60.seconds,
-        )
-        assertFailsWith<IOException> { loader.load() }
-        assertEquals("ok", loader.load())
-
-        // `sequenceNumber` counts requests on the same connection, so 0 means the request came on a new one.
-        repeat(2) {
-            val request = assertNotNull(mockWebServer.takeRequest(5, TimeUnit.SECONDS), "Request should reach the server")
-            assertEquals(0, request.sequenceNumber, "Each load should use its own connection")
+                assertFailsWith<IOException> { loader.load() }
+                // The next load only starts once the failed request's socket is seen to close.
+                withTimeout(5.seconds) { failedConnectionClosed.await() }
+                assertEquals("ok", loader.load())
+                serving.await()
+            }
         }
     }
 
@@ -344,15 +367,115 @@ class JvmDefaultLoaderTest {
     }
 
     @Test
+    fun `jvmDefaultLoader should throw CancellationException from load when cancelled while waiting for response headers`() {
+        mockWebServer.enqueue(MockResponse().setResponseCode(200).setHeadersDelay(10, TimeUnit.SECONDS))
+        runBlocking {
+            val loader = JvmDefaultLoader(
+                url = mockWebServer.url("/").toString(),
+                username = null,
+                password = null,
+                networkTimeout = 60.seconds,
+            )
+            // `job.isCancelled` is true after `cancel()` whatever `load()` throws, so record what `load()` throws.
+            val thrown = CompletableDeferred<Throwable?>()
+            val job = launch(Dispatchers.Default) {
+                try {
+                    loader.load()
+                    thrown.complete(null)
+                } catch (e: Throwable) {
+                    thrown.complete(e)
+                    throw e
+                }
+            }
+            assertNotNull(mockWebServer.takeRequest(5, TimeUnit.SECONDS), "Request should reach the server")
+            job.cancel()
+
+            val exception = withTimeout(5.seconds) { thrown.await() }
+            assertTrue(exception is CancellationException, "load() should throw CancellationException, but threw $exception")
+        }
+    }
+
+    @Test
     fun `jvmDefaultLoader should release the caller promptly when cancelled while waiting for response headers`() {
         assertCancelledPromptly(MockResponse().setResponseCode(200).setHeadersDelay(10, TimeUnit.SECONDS))
     }
 
     @Test
     fun `jvmDefaultLoader should release the caller promptly when cancelled while reading a slow response body`() {
-        assertCancelledPromptly(
-            MockResponse().setResponseCode(200).setBody("{}").setBodyDelay(10, TimeUnit.SECONDS),
-        )
+        ServerSocket(0).use { server ->
+            server.soTimeout = 5_000
+            runBlocking {
+                val loader = JvmDefaultLoader(
+                    url = "http://localhost:${server.localPort}/",
+                    username = null,
+                    password = null,
+                    networkTimeout = 60.seconds,
+                )
+                val job = async(Dispatchers.Default) { loader.load() }
+
+                withContext(Dispatchers.IO) {
+                    server.accept().use { socket ->
+                        readRequestHead(socket)
+                        // Send the headers and no body, so the client ends up blocked reading the body.
+                        socket.getOutputStream().apply {
+                            write("HTTP/1.1 200 OK\r\nContent-Length: 100000000\r\n\r\n".encodeToByteArray())
+                            flush()
+                        }
+                        awaitBodyRead()
+
+                        assertCancelledPromptly(job)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `jvmDefaultLoader should disconnect a cancelled load at once while every HTTP slot is blocked`() {
+        ServerSocket(0, HTTP_PARALLELISM + 2).use { server ->
+            server.soTimeout = 5_000
+            runBlocking {
+                val loader = JvmDefaultLoader(
+                    url = "http://localhost:${server.localPort}/",
+                    username = null,
+                    password = null,
+                    networkTimeout = 60.seconds,
+                )
+                val jobs = List(HTTP_PARALLELISM) { async(Dispatchers.Default) { loader.load() } }
+                val sockets = mutableListOf<Socket>()
+                try {
+                    withContext(Dispatchers.IO) {
+                        // Swallow every request and never answer, so each load blocks waiting for headers.
+                        repeat(HTTP_PARALLELISM) {
+                            sockets += server.accept()
+                            readRequestHead(sockets.last())
+                        }
+
+                        // All slots are taken, so one more load has to wait. It sends no request yet.
+                        val waiting = async(Dispatchers.Default) { loader.load() }
+                        try {
+                            server.soTimeout = 500
+                            assertFailsWith<SocketTimeoutException> { server.accept().close() }
+                            server.soTimeout = 5_000
+
+                            // The disconnects must not queue behind the blocked reads, which only end once they run.
+                            jobs.forEach { it.cancel() }
+                            sockets.forEach { assertClientClosesConnection(it) }
+                            withTimeout(5.seconds) { jobs.forEach { it.join() } }
+
+                            // The disconnects ended the reads, so their slots are free for the waiting load.
+                            sockets += server.accept()
+                            readRequestHead(sockets.last())
+                        } finally {
+                            waiting.cancel()
+                        }
+                    }
+                } finally {
+                    jobs.forEach { it.cancel() }
+                    sockets.forEach { it.close() }
+                }
+            }
+        }
     }
 
     @Test
@@ -551,7 +674,8 @@ class JvmDefaultLoaderTest {
         mockWebServer.enqueue(MockResponse().setResponseCode(200).setBody("ok"))
         val release = CountDownLatch(1)
         val busyScope = CoroutineScope(Dispatchers.IO)
-        // Dispatchers.IO runs at most this many blocking tasks at once.
+        // Dispatchers.IO runs at most this many blocking tasks at once. The loader uses a view of it, which is
+        // elastic: it is not counted against that limit, so the load must still find a thread.
         val ioParallelism = System.getProperty("kotlinx.coroutines.io.parallelism")?.toInt()
             ?: maxOf(64, Runtime.getRuntime().availableProcessors())
         val started = CountDownLatch(ioParallelism)
@@ -594,6 +718,21 @@ class JvmDefaultLoaderTest {
             if (next == -1) fail("Client closed the connection before sending the full request")
             tail = (tail + next.toChar()).takeLast(4)
         }
+    }
+
+    /**
+     * Waits until a loader thread is blocked reading a response body. The body read is the only place the loaders
+     * call `readTextWhile` from, so a thread inside it has received the response headers and is waiting for body
+     * bytes. The loader has no hook for this, so the test looks at the thread stacks.
+     */
+    private fun awaitBodyRead() {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < deadline) {
+            val reading = Thread.getAllStackTraces().values.any { stack -> stack.any { it.methodName == "readTextWhile" } }
+            if (reading) return
+            Thread.sleep(10)
+        }
+        fail("No thread started reading a response body")
     }
 
     /**

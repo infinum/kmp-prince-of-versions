@@ -3,29 +3,47 @@ package com.infinum.princeofversions
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 
-private val httpThreadCount = AtomicInteger()
+/**
+ * How many default-loader requests can be in flight at once. Further loads wait in line.
+ */
+internal const val HTTP_PARALLELISM = 8
 
 /**
- * Runs the default loaders' blocking `java.net` work: building the connection, reading, and disconnecting.
+ * Runs the default loaders' blocking `java.net` work: building the connection, connecting, and reading.
  *
- * It is a pool of its own rather than `Dispatchers.IO`. A read that the caller has given up on can stay blocked
- * until the network timeout (see [readTextAndDisconnect]), and so can the `disconnect()` that tries to abort it.
- * On `Dispatchers.IO` those would hold threads that the app shares, and when the app has used them up, loads and
- * cancellations would wait for one to free up. The pool starts threads as needed, and they end after a minute idle.
- * They are daemon threads, so they don't keep the JVM running.
+ * It is a view of `Dispatchers.IO` that runs at most [HTTP_PARALLELISM] of these tasks at a time. A view of
+ * `Dispatchers.IO` is elastic: it is not counted against the 64 threads of `Dispatchers.IO` itself (see the
+ * documentation of `Dispatchers.IO` and `limitedParallelism` in kotlinx.coroutines 1.11), so the app's own use of
+ * `Dispatchers.IO` can't starve the loader, and the loader can't take the app's threads. It reuses the threads of
+ * `Dispatchers.IO` instead of creating a pool of its own.
+ *
+ * A read that the caller has given up on can stay blocked until the network timeout (see [readTextAndDisconnect]).
+ * The limit bounds how many threads such reads can hold. When [HTTP_PARALLELISM] reads are blocked, a new load
+ * waits until one of them ends, which can take up to the network timeout. A load that is cancelled while it waits
+ * never starts.
+ *
+ * The `disconnect()` that aborts a cancelled read does not run here, but on [disconnectDispatcher]. It is what ends
+ * a blocked read, so it must not queue behind the reads it is meant to end.
  */
-internal val httpDispatcher: CoroutineDispatcher = Executors.newCachedThreadPool { runnable ->
-    Thread(runnable, "PrinceOfVersions-http-${httpThreadCount.incrementAndGet()}").apply { isDaemon = true }
-}.asCoroutineDispatcher()
+internal val httpDispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(HTTP_PARALLELISM, "PrinceOfVersions-http")
+
+/**
+ * Runs the `disconnect()` that a cancellation triggers. It is a view of its own, so it never waits for a free slot
+ * of [httpDispatcher], whose slots may all be held by blocked reads.
+ *
+ * `disconnect()` can block too: the JDK's `HttpURLConnection` waits for a read that is blocked on a silent body.
+ * Each of those belongs to a read that holds a slot of [httpDispatcher], and each read is disconnected at most
+ * once by a cancellation, so a limit of [HTTP_PARALLELISM] leaves a slot for every disconnect that can block.
+ */
+internal val disconnectDispatcher: CoroutineDispatcher =
+    Dispatchers.IO.limitedParallelism(HTTP_PARALLELISM, "PrinceOfVersions-disconnect")
 
 /**
  * Scope for blocking response reads that may outlive the coroutine that started them.
@@ -33,31 +51,47 @@ internal val httpDispatcher: CoroutineDispatcher = Executors.newCachedThreadPool
 private val readerScope = CoroutineScope(SupervisorJob() + httpDispatcher)
 
 /**
+ * Scope for the `disconnect()` calls that cancellations trigger.
+ */
+private val disconnectScope = CoroutineScope(SupervisorJob() + disconnectDispatcher)
+
+/**
  * Reads the response body and disconnects, returning to the caller as soon as it is cancelled.
  *
  * Blocking `java.net` reads ignore `Thread.interrupt()`, so the only way to abort them is to
  * `disconnect()` the connection. The read runs in [readerScope], not in the caller's coroutine, so the
  * caller is released the moment it is cancelled instead of waiting for the read to return. The
- * cancellation handler disconnects on [httpDispatcher], because `disconnect()` can block.
+ * cancellation handler disconnects on [disconnectDispatcher], because `disconnect()` can block.
  *
  * The caller is always released immediately, but the background read is not always aborted immediately.
- * Until it ends, it holds a thread of [httpDispatcher] and the socket:
+ * Until it ends, it holds a slot of [httpDispatcher] and the socket:
  * - **Waiting for the response headers:** `disconnect()` closes the socket, and the read fails at once.
  * - **Receiving the body, while bytes keep arriving:** the read stops at the next chunk.
  * - **Receiving the body, while the server sends nothing:** the JDK's `HttpURLConnection` (JVM, and the
  *   Android host tests) can't close the stream while a read is blocked on it, so `disconnect()` waits for that
  *   read. The read ends when more bytes arrive or the read timeout expires.
- * - **Small bodies on the JDK:** once the read stops early, the JDK's `HttpURLConnection` doesn't close the socket
- *   if the response's `Content-Length` is at most 512 KB (its `http.KeepAlive.remainingData` default). It hands
- *   the socket to its own keep-alive cleaner thread, which reads the rest of the body so the connection can be
- *   reused, and the socket stays open until the body ends or a read times out. No [httpDispatcher] thread is
- *   held. There is no public API to skip this, and larger bodies close the socket at once.
+ * - **Small bodies on the JDK:** once the read stops early, the JDK's `HttpURLConnection` may keep the connection
+ *   for reuse instead of closing it. This applies to a response whose `Content-Length` is at most 512 KB (its
+ *   `http.KeepAlive.remainingData` default). If the rest of the body has already arrived, the JDK reads it on the
+ *   spot and the socket is free at once. Otherwise it normally hands the socket to its keep-alive cleaner thread,
+ *   which reads the rest of the body, so the socket stays open until the body ends or a read times out, and no
+ *   [httpDispatcher] slot is held. If the cleaner's queue is full, the JDK closes the socket instead. There is no
+ *   public API to choose between these, and larger bodies close the socket at once.
  * - **On Android devices,** `HttpURLConnection` is backed by OkHttp, whose `disconnect()` is expected to close the
  *   socket at once in the body cases above. That has not been verified on a device.
- * - **DNS lookup and TCP connect:** `disconnect()` does nothing until the connection is established, so the
- *   connect goes on until it is, or until the connect timeout expires. The read then checks for cancellation
- *   and doesn't send the request. A cancellation in the short gap between that check and `inputStream` sending
- *   the request can still let the request go out.
+ * - **DNS lookup:** `disconnect()` does nothing until the connection is established. On the JDK the host name is
+ *   resolved before the timed socket connect starts, so the connect timeout does not limit the lookup. A slow
+ *   resolver can keep the read blocked for longer than the connect timeout, until the lookup returns.
+ * - **TCP connect:** the connect goes on until it succeeds or the connect timeout expires. The read then checks for
+ *   cancellation and doesn't send the request. A cancellation in the short gap between that check and `inputStream`
+ *   sending the request can still let the request go out.
+ * - **A JVM-wide `java.net.ResponseCache`:** none is installed by default on the JVM or on Android, so this applies
+ *   only to an app that installs one. If the cache has the response, the connection opens the cached body while
+ *   connecting. A cancellation that arrives just then makes the read skip `inputStream.use`, so nothing closes
+ *   that cached body, and its file descriptor stays open until the garbage collector reclaims it. This is a known
+ *   edge case that is not handled; a fix has to take ownership of the cached stream, which is left for a follow-up.
+ *
+ * While [HTTP_PARALLELISM] reads hold their slots, new loads wait for one to end (see [httpDispatcher]).
  */
 internal suspend fun HttpURLConnection.readTextAndDisconnect(): String = suspendCancellableCoroutine { continuation ->
     readerScope.launch {
@@ -71,7 +105,7 @@ internal suspend fun HttpURLConnection.readTextAndDisconnect(): String = suspend
         disconnectQuietly()
         continuation.resumeWith(result)
     }
-    continuation.invokeOnCancellation { readerScope.launch { disconnectQuietly() } }
+    continuation.invokeOnCancellation { disconnectScope.launch { disconnectQuietly() } }
 }
 
 /**

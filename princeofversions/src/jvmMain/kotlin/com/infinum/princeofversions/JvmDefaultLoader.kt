@@ -32,7 +32,7 @@ internal class JvmDefaultLoader(
 
     @Throws(IOException::class)
     override suspend fun load(): String {
-        // Building the connection does no network I/O, but it runs on the HTTP pool too, so no part of the load
+        // Building the connection does no network I/O, but it runs on the HTTP dispatcher too, so no part of the load
         // runs on the caller's thread, which may be the main thread. The read runs in `readTextAndDisconnect`.
         val connection = withContext(httpDispatcher) { openConnection() }
         return connection.readTextAndDisconnect()
