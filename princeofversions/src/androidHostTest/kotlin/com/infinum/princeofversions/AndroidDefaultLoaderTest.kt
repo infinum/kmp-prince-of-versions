@@ -40,6 +40,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -807,12 +808,21 @@ class AndroidDefaultLoaderTest {
         val probes = List(HTTP_PARALLELISM) {
             probeScope.async(httpDispatcher) {
                 running.countDown()
-                running.await(10, TimeUnit.SECONDS).also { allRunning -> if (!allRunning) blockedReads.compareAndSet(null, describeBlockedReads()) }
+                // Interruptible, so cancelling the probe frees its slot even while it waits.
+                runInterruptible { running.await(10, TimeUnit.SECONDS) }.also { allRunning ->
+                    if (!allRunning) blockedReads.compareAndSet(null, describeBlockedReads())
+                }
             }
         }
         // The probes wait at most 10 s, but one stuck behind a blocked read only starts once that read ends.
-        val freeSlots = withTimeoutOrNull(12.seconds) { probes.awaitAll() }
-        probes.forEach { it.cancel() }
+        val freeSlots = try {
+            withTimeoutOrNull(12.seconds) { probes.awaitAll() }
+                // On a timeout, take the snapshot before the reads can end and free their slots.
+                .also { if (it == null) blockedReads.compareAndSet(null, describeBlockedReads()) }
+        } finally {
+            // Also when the caller is cancelled, so no probe holds a slot into the next test.
+            probeScope.cancel()
+        }
         if (freeSlots?.all { it } != true) {
             fail("Every HTTP slot should be free $moment, but a read is still blocked: ${blockedReads.get() ?: describeBlockedReads()}")
         }
@@ -822,6 +832,7 @@ class AndroidDefaultLoaderTest {
         .filterValues { stack -> stack.any { it.className.contains("CancellableHttpRead") } }
         .values
         .joinToString { stack -> stack.take(12).joinToString(" < ") }
+        .ifEmpty { "no thread is in CancellableHttpRead (the blocked read may have just ended, or another task holds the slot)" }
 
     /**
      * Blocks every slot of the loaders' dispatcher with a load that waits for response headers, then runs [block].
