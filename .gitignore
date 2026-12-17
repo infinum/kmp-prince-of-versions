@@ -17,3 +17,12 @@ captures
 !*.xcworkspace/contents.xcworkspacedata
 **/xcshareddata/WorkspaceSettings.xcsettings
 GEMINI.md
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# AI agents (local only)
+CLAUDE.local.md
+.claude/settings.local.json
+.claude/worktrees/
