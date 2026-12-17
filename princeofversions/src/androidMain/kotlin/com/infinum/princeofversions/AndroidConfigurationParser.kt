@@ -31,7 +31,7 @@ internal class AndroidConfigurationParser(
         val optionalVersion: Long? = null,
         val optionalNotificationType: NotificationType = NotificationType.ONCE,
         val updateMetadata: Map<String, String?> = emptyMap(),
-        val requirements: Map<String, String?> = emptyMap(),
+        val requirements: Map<String, String> = emptyMap(),
     )
 
     override fun parse(value: String): PrinceOfVersionsConfig {
@@ -114,7 +114,7 @@ internal class AndroidConfigurationParser(
         )
     }
 
-    private fun parseAndCheckRequirements(update: JSONObject): Map<String, String?>? {
+    private fun parseAndCheckRequirements(update: JSONObject): Map<String, String>? {
         val requirements = update.optJSONObject(REQUIREMENTS)?.let { parseRequirements(it) } ?: emptyMap()
         if (requirements.isNotEmpty() && !requirementsProcessor.areRequirementsSatisfied(requirements)) {
             return null
@@ -152,8 +152,8 @@ internal class AndroidConfigurationParser(
         }
     }
 
-    private fun parseRequirements(requirementsJson: JSONObject): Map<String, String?> {
-        val requirements = mutableMapOf<String, String?>()
+    private fun parseRequirements(requirementsJson: JSONObject): Map<String, String> {
+        val requirements = mutableMapOf<String, String>()
         for (key in requirementsJson.keys()) {
             // JSON null requirements are dropped, matching native Prince of Versions behaviour.
             if (!requirementsJson.isNull(key)) {

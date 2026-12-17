@@ -424,6 +424,21 @@ class AndroidConfigurationParserTest {
         }
     }
 
+    @Test
+    fun nullArrayElementAfterFeasibleUpdateIsNotRead() {
+        // Like native Prince of Versions, parsing stops at the first feasible update, so later entries are never read.
+        val json = """{ "android2": [ { "required_version": 123 }, null ] }"""
+        val config = parser.parse(json)
+        val expected = PrinceOfVersionsConfig(
+            mandatoryVersion = 123L,
+            optionalVersion = null,
+            optionalNotificationType = NotificationType.ONCE,
+            metadata = emptyMap(),
+            requirements = emptyMap()
+        )
+        assertEquals(expected, config)
+    }
+
     private class MockSystemVersionRequirementChecker(
         private val deviceSdkVersion: Int
     ) : RequirementChecker {
