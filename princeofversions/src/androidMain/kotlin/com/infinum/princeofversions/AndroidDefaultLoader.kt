@@ -5,7 +5,6 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.io.encoding.Base64
 import kotlin.time.Duration
-import kotlinx.coroutines.withContext
 
 /**
  * Represents a concrete loader that loads a resource from the network using a provided URL.
@@ -32,10 +31,10 @@ internal class AndroidDefaultLoader(
 
     @Throws(IoException::class)
     override suspend fun load(): String = try {
-        // Building the connection does no network I/O, but it runs on the HTTP dispatcher too, so no part of the load
-        // runs on the caller's thread, which may be the main thread. The read runs in `readTextAndDisconnect`.
-        val connection = withContext(httpDispatcher) { openConnection() }
-        connection.readTextAndDisconnect()
+        // Nothing runs on the caller's thread, which may be the main thread: `readTextAndDisconnect` builds the
+        // connection and reads from it on the HTTP dispatcher, and the caller only suspends, so it can be
+        // cancelled at any time, even while the load waits for a free slot.
+        readTextAndDisconnect { openConnection() }
     } catch (e: IOException) {
         throw IoException(message = e.message, cause = e)
     }

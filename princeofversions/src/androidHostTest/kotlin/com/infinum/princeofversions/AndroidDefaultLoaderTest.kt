@@ -34,7 +34,9 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -59,6 +61,9 @@ class AndroidDefaultLoaderTest {
     @After
     fun cleanup() {
         mockWebServer.shutdown()
+        // The loaders' dispatcher is shared by the whole process, so a read that a test leaves blocked would make
+        // a later test fail for the wrong reason. Failing here names the test that left it.
+        runBlocking { awaitHttpDispatcherIdle("after the test") }
     }
 
     @Test
@@ -250,9 +255,9 @@ class AndroidDefaultLoaderTest {
     }
 
     @Test
-    fun `androidDefaultLoader should configure the connection on a daemon IO thread, not the caller's thread`() = runTest {
+    fun `androidDefaultLoader should configure the connection on a daemon IO worker thread, not the caller's thread`() = runTest {
         mockWebServer.enqueue(MockResponse().setResponseCode(200))
-        val threads = CopyOnWriteArrayList<Thread>()
+        val calls = CopyOnWriteArrayList<RecordedCall>()
         val callerThread = Thread.currentThread()
 
         val loader = AndroidDefaultLoader(
@@ -260,14 +265,22 @@ class AndroidDefaultLoaderTest {
             username = null,
             password = null,
             networkTimeout = 60.seconds,
-            headers = ThreadRecordingHeaders(threads),
+            headers = ThreadRecordingHeaders(calls),
         )
         loader.load()
 
-        assertTrue(threads.isNotEmpty(), "Headers should be read while configuring the connection")
-        threads.forEach { thread ->
+        assertTrue(calls.isNotEmpty(), "Headers should be read while configuring the connection")
+        calls.forEach { call ->
+            val thread = call.thread
             assertNotSame(callerThread, thread, "Connection was configured on the caller's thread")
             assertTrue(thread.isDaemon, "HTTP thread ${thread.name} should be a daemon thread")
+            // `Dispatchers.IO` and `Dispatchers.Default` share their worker threads, so the name alone doesn't tell
+            // them apart. The `limitedParallelism` view of the loader does show in the stack.
+            assertTrue(thread.name.startsWith("DefaultDispatcher-worker-"), "Connection was configured on ${thread.name}")
+            assertTrue(
+                call.stack.any { it.className.startsWith("kotlinx.coroutines.internal.LimitedDispatcher") },
+                "Connection should be configured on a limitedParallelism view, but the stack was ${call.stack}",
+            )
         }
     }
 
@@ -321,7 +334,7 @@ class AndroidDefaultLoaderTest {
         runBlocking {
             val job = launch {
                 cancel()
-                connection.readTextAndDisconnect()
+                readTextAndDisconnect { connection }
             }
             withTimeout(5.seconds) { job.join() }
             assertTrue(job.isCancelled, "Job should be cancelled")
@@ -331,29 +344,35 @@ class AndroidDefaultLoaderTest {
     }
 
     @Test
-    fun `readTextAndDisconnect should not connect when the caller is already cancelled`() {
+    fun `readTextAndDisconnect should not open a connection when the caller is already cancelled`() {
         val connection = BlockingConnectConnection()
         connection.releaseConnect.countDown()
+        val opened = AtomicBoolean(false)
 
         runBlocking {
             val job = launch {
                 cancel()
-                connection.readTextAndDisconnect()
+                readTextAndDisconnect {
+                    opened.set(true)
+                    connection
+                }
             }
             withTimeout(5.seconds) { job.join() }
             assertTrue(job.isCancelled, "Job should be cancelled")
+
+            // The read runs on its own, so wait for it to end: the slots are all free again once it has.
+            awaitHttpDispatcherIdle("after the cancelled read")
         }
 
-        // The read disconnects when it ends, as does the cancellation handler.
-        assertTrue(connection.disconnects.await(5, TimeUnit.SECONDS), "The read should end and disconnect")
-        assertEquals(1, connection.connectStarted.count, "No connection should be opened once the caller is cancelled")
+        assertFalse(opened.get(), "No connection should be opened once the caller is cancelled")
+        assertEquals(1, connection.connectStarted.count, "No connection should be made once the caller is cancelled")
     }
 
     @Test
     fun `readTextAndDisconnect should not send the request when cancelled while connecting`() {
         val connection = BlockingConnectConnection()
         runBlocking {
-            val job = async(Dispatchers.Default) { connection.readTextAndDisconnect() }
+            val job = async(Dispatchers.Default) { readTextAndDisconnect { connection } }
             assertTrue(connection.connectStarted.await(5, TimeUnit.SECONDS), "The read should start connecting")
 
             // `disconnect()` can't abort a connect, but the caller is released while the connect is still running.
@@ -411,6 +430,7 @@ class AndroidDefaultLoaderTest {
                     password = null,
                     networkTimeout = 60.seconds,
                 )
+                val alreadyReading = threadsReadingBody()
                 val job = async(Dispatchers.Default) { loader.load() }
 
                 withContext(Dispatchers.IO) {
@@ -421,7 +441,7 @@ class AndroidDefaultLoaderTest {
                             write("HTTP/1.1 200 OK\r\nContent-Length: 100000000\r\n\r\n".encodeToByteArray())
                             flush()
                         }
-                        awaitBodyRead()
+                        awaitBodyRead(alreadyReading)
 
                         assertCancelledPromptly(job)
                     }
@@ -432,49 +452,41 @@ class AndroidDefaultLoaderTest {
 
     @Test
     fun `androidDefaultLoader should disconnect a cancelled load at once while every HTTP slot is blocked`() {
-        ServerSocket(0, HTTP_PARALLELISM + 2).use { server ->
-            server.soTimeout = 5_000
-            runBlocking {
-                val loader = AndroidDefaultLoader(
-                    url = "http://localhost:${server.localPort}/",
-                    username = null,
-                    password = null,
-                    networkTimeout = 60.seconds,
-                )
-                val jobs = List(HTTP_PARALLELISM) { async(Dispatchers.Default) { loader.load() } }
-                val sockets = mutableListOf<Socket>()
-                try {
-                    withContext(Dispatchers.IO) {
-                        // Swallow every request and never answer, so each load blocks waiting for headers.
-                        repeat(HTTP_PARALLELISM) {
-                            sockets += server.accept()
-                            readRequestHead(sockets.last())
-                        }
+        withEveryHttpSlotBlocked { loader, server, jobs, sockets ->
+            // All slots are taken, so one more load has to wait. It sends no request yet.
+            val waiting = CoroutineScope(Dispatchers.Default).async { loader.load() }
+            try {
+                server.soTimeout = 500
+                assertFailsWith<SocketTimeoutException> { server.accept().close() }
+                server.soTimeout = 5_000
 
-                        // All slots are taken, so one more load has to wait. It sends no request yet.
-                        val waiting = async(Dispatchers.Default) { loader.load() }
-                        try {
-                            server.soTimeout = 500
-                            assertFailsWith<SocketTimeoutException> { server.accept().close() }
-                            server.soTimeout = 5_000
+                // The disconnects must not queue behind the blocked reads, which only end once they run.
+                jobs.forEach { it.cancel() }
+                sockets.forEach { assertClientClosesConnection(it) }
+                withTimeout(5.seconds) { jobs.forEach { it.join() } }
 
-                            // The disconnects must not queue behind the blocked reads, which only end once they run.
-                            jobs.forEach { it.cancel() }
-                            sockets.forEach { assertClientClosesConnection(it) }
-                            withTimeout(5.seconds) { jobs.forEach { it.join() } }
-
-                            // The disconnects ended the reads, so their slots are free for the waiting load.
-                            sockets += server.accept()
-                            readRequestHead(sockets.last())
-                        } finally {
-                            waiting.cancel()
-                        }
-                    }
-                } finally {
-                    jobs.forEach { it.cancel() }
-                    sockets.forEach { it.close() }
-                }
+                // The disconnects ended the reads, so their slots are free for the waiting load.
+                sockets += server.accept()
+                readRequestHead(sockets.last())
+            } finally {
+                waiting.cancel()
             }
+        }
+    }
+
+    @Test
+    fun `androidDefaultLoader should release a caller that is cancelled while its load waits for a free HTTP slot`() {
+        withEveryHttpSlotBlocked { loader, server, _, _ ->
+            // Not a child of this scope: if the cancelled caller is not released, waiting for it as a child would
+            // hang the test (until a slot frees) instead of failing it.
+            val waiting = CoroutineScope(Dispatchers.Default).async { loader.load() }
+            server.soTimeout = 500
+            assertFailsWith<SocketTimeoutException> { server.accept().close() }
+
+            // Every slot stays blocked, so the caller has to be released without one.
+            waiting.cancel()
+            withTimeout(3.seconds) { waiting.join() }
+            assertTrue(waiting.isCancelled, "Job should be cancelled")
         }
     }
 
@@ -721,18 +733,92 @@ class AndroidDefaultLoaderTest {
     }
 
     /**
-     * Waits until a loader thread is blocked reading a response body. The body read is the only place the loaders
-     * call `readTextWhile` from, so a thread inside it has received the response headers and is waiting for body
-     * bytes. The loader has no hook for this, so the test looks at the thread stacks.
+     * The threads that are blocked in a loader's response body read right now. The body read is the only place the
+     * loaders call `readTextWhile` from, and a thread inside it that is in a socket call has received the response
+     * headers and is waiting for body bytes. The loader has no hook for this, so the test looks at the thread stacks.
      */
-    private fun awaitBodyRead() {
+    private fun threadsReadingBody(): Set<Thread> = Thread.getAllStackTraces()
+        .filterValues { stack -> stack.any { it.methodName == "readTextWhile" } && stack.any { it.className.contains("Socket") } }
+        .keys
+
+    /**
+     * Waits until a thread that was not in [alreadyReading] is blocked reading a response body. Taking the threads
+     * from before the load starts keeps a read that another test left blocked from counting.
+     */
+    private fun awaitBodyRead(alreadyReading: Set<Thread>) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (System.nanoTime() < deadline) {
-            val reading = Thread.getAllStackTraces().values.any { stack -> stack.any { it.methodName == "readTextWhile" } }
-            if (reading) return
+            if ((threadsReadingBody() - alreadyReading).isNotEmpty()) return
             Thread.sleep(10)
         }
         fail("No thread started reading a response body")
+    }
+
+    /**
+     * Waits until every slot of the loaders' dispatcher is free, by running a task in each slot at once. A read that
+     * an earlier test left blocked makes this fail instead of letting the test pass for the wrong reason.
+     */
+    private suspend fun awaitHttpDispatcherIdle(moment: String) {
+        val running = CountDownLatch(HTTP_PARALLELISM)
+        val freeSlots = coroutineScope {
+            List(HTTP_PARALLELISM) {
+                async(httpDispatcher) {
+                    running.countDown()
+                    running.await(10, TimeUnit.SECONDS)
+                }
+            }.awaitAll()
+        }
+        if (!freeSlots.all { it }) {
+            val blocked = Thread.getAllStackTraces().filterValues { stack -> stack.any { it.className.contains("CancellableHttpRead") } }
+            fail("Every HTTP slot should be free $moment, but a read is still blocked: " + blocked.values.joinToString { stack -> stack.take(12).joinToString(" < ") })
+        }
+    }
+
+    /**
+     * Blocks every slot of the loaders' dispatcher with a load that waits for response headers, then runs [block].
+     * Cancels the loads, closes their sockets and waits for the slots to free up afterwards.
+     */
+    private fun withEveryHttpSlotBlocked(
+        block: suspend CoroutineScope.(
+            loader: AndroidDefaultLoader,
+            server: ServerSocket,
+            jobs: List<Deferred<String>>,
+            sockets: MutableList<Socket>,
+        ) -> Unit,
+    ) {
+        ServerSocket(0, HTTP_PARALLELISM + 2).use { server ->
+            server.soTimeout = 5_000
+            runBlocking {
+                // The slots are shared by the whole process, so none may be held by a read from an earlier test.
+                awaitHttpDispatcherIdle("before blocking the slots")
+                val loader = AndroidDefaultLoader(
+                    url = "http://localhost:${server.localPort}/",
+                    username = null,
+                    password = null,
+                    networkTimeout = 60.seconds,
+                )
+                val jobs = List(HTTP_PARALLELISM) { async(Dispatchers.Default) { loader.load() } }
+                val sockets = mutableListOf<Socket>()
+                try {
+                    withContext(Dispatchers.IO) {
+                        // Swallow every request and never answer, so each load blocks waiting for headers.
+                        repeat(HTTP_PARALLELISM) {
+                            sockets += server.accept()
+                            readRequestHead(sockets.last())
+                        }
+                        block(loader, server, jobs, sockets)
+                    }
+                } finally {
+                    jobs.forEach { it.cancel() }
+                    // Close the server first: when the JDK's `HttpURLConnection` sees its connection closed while it
+                    // waits for headers, it retries once on a new connection, which would block a slot again.
+                    server.close()
+                    sockets.forEach { it.close() }
+                }
+                // Closing the sockets ends the reads, so nothing is left blocked for the next test.
+                awaitHttpDispatcherIdle("after closing the sockets")
+            }
+        }
     }
 
     /**
@@ -785,16 +871,18 @@ class AndroidDefaultLoaderTest {
     }
 
     /**
-     * Headers that record the threads reading them. The loader reads its headers while configuring the
+     * Headers that record the threads, and their stacks, reading them. The loader reads its headers while configuring the
      * connection, so this shows which thread that ran on.
      */
-    private class ThreadRecordingHeaders(private val threads: MutableList<Thread>) : AbstractMap<String, String>() {
+    private class ThreadRecordingHeaders(private val calls: MutableList<RecordedCall>) : AbstractMap<String, String>() {
         override val entries: Set<Map.Entry<String, String>>
             get() {
-                threads += Thread.currentThread()
+                calls += RecordedCall(Thread.currentThread(), Thread.currentThread().stackTrace.toList())
                 return mapOf("X-Probe" to "1").entries
             }
     }
+
+    private class RecordedCall(val thread: Thread, val stack: List<StackTraceElement>)
 
     /**
      * A connection whose connect blocks until [releaseConnect] opens. It records whether the request was sent,

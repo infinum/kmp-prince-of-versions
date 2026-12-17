@@ -3,6 +3,7 @@ package com.infinum.princeofversions
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 
 /**
  * How many default-loader requests can be in flight at once. Further loads wait in line.
+ *
+ * Both [httpDispatcher] and [disconnectDispatcher] must use this value: the reasoning on [disconnectDispatcher]
+ * (a slot for every disconnect that can block) depends on it.
  */
 internal const val HTTP_PARALLELISM = 8
 
@@ -26,8 +30,9 @@ internal const val HTTP_PARALLELISM = 8
  *
  * A read that the caller has given up on can stay blocked until the network timeout (see [readTextAndDisconnect]).
  * The limit bounds how many threads such reads can hold. When [HTTP_PARALLELISM] reads are blocked, a new load
- * waits until one of them ends, which can take up to the network timeout. A load that is cancelled while it waits
- * never starts.
+ * waits until one of them ends. The network timeout does not bound that wait, as it only starts once the connection
+ * is made, so the wait can last as long as the blocked reads do. The caller of a waiting load is still released as
+ * soon as it is cancelled, and such a load never starts.
  *
  * The `disconnect()` that aborts a cancelled read does not run here, but on [disconnectDispatcher]. It is what ends
  * a blocked read, so it must not queue behind the reads it is meant to end.
@@ -56,12 +61,16 @@ private val readerScope = CoroutineScope(SupervisorJob() + httpDispatcher)
 private val disconnectScope = CoroutineScope(SupervisorJob() + disconnectDispatcher)
 
 /**
- * Reads the response body and disconnects, returning to the caller as soon as it is cancelled.
+ * Opens a connection with [openConnection], reads the response body from it and disconnects, returning to the
+ * caller as soon as it is cancelled.
  *
  * Blocking `java.net` reads ignore `Thread.interrupt()`, so the only way to abort them is to
- * `disconnect()` the connection. The read runs in [readerScope], not in the caller's coroutine, so the
- * caller is released the moment it is cancelled instead of waiting for the read to return. The
- * cancellation handler disconnects on [disconnectDispatcher], because `disconnect()` can block.
+ * `disconnect()` the connection. All the work, including [openConnection], runs in [readerScope], not in the
+ * caller's coroutine. The caller only suspends, so it is released the moment it is cancelled instead of waiting
+ * for a free slot of [httpDispatcher] or for the read to return. The cancellation handler disconnects on
+ * [disconnectDispatcher], because `disconnect()` can block.
+ *
+ * A load that is cancelled before its turn in [readerScope] comes never calls [openConnection].
  *
  * The caller is always released immediately, but the background read is not always aborted immediately.
  * Until it ends, it holds a slot of [httpDispatcher] and the socket:
@@ -91,21 +100,41 @@ private val disconnectScope = CoroutineScope(SupervisorJob() + disconnectDispatc
  *   that cached body, and its file descriptor stays open until the garbage collector reclaims it. This is a known
  *   edge case that is not handled; a fix has to take ownership of the cached stream, which is left for a follow-up.
  *
- * While [HTTP_PARALLELISM] reads hold their slots, new loads wait for one to end (see [httpDispatcher]).
+ * While [HTTP_PARALLELISM] reads hold their slots, new loads wait for one to end (see [httpDispatcher]). Their
+ * callers can still be cancelled meanwhile.
  */
-internal suspend fun HttpURLConnection.readTextAndDisconnect(): String = suspendCancellableCoroutine { continuation ->
-    readerScope.launch {
-        val result = runCatching {
-            // `disconnect()` does nothing until the connection is established, so a cancellation that arrives while
-            // connecting is missed. Connecting first and checking again skips sending a request nobody waits for.
-            if (continuation.isActive) connect()
-            if (continuation.isActive) inputStream.use { it.readTextWhile { continuation.isActive } } else ""
+internal suspend fun readTextAndDisconnect(openConnection: () -> HttpURLConnection): String =
+    suspendCancellableCoroutine { continuation ->
+        // The connection, once the reader has made it. The cancellation handler aborts it if it exists by then.
+        // If it doesn't, the reader sees that the caller is gone before it connects, and disconnects at the end.
+        val opened = AtomicReference<HttpURLConnection?>()
+        readerScope.launch {
+            val result = runCatching { readResponse(openConnection, opened) { continuation.isActive } }
+            // Resume even if disconnecting fails, so the caller is never left suspended.
+            opened.get()?.disconnectQuietly()
+            continuation.resumeWith(result)
         }
-        // Resume even if disconnecting fails, so the caller is never left suspended.
-        disconnectQuietly()
-        continuation.resumeWith(result)
+        continuation.invokeOnCancellation {
+            opened.get()?.let { connection -> disconnectScope.launch { connection.disconnectQuietly() } }
+        }
     }
-    continuation.invokeOnCancellation { disconnectScope.launch { disconnectQuietly() } }
+
+/**
+ * Opens the connection, connects and reads the body as text while [keepReading]. Returns an empty string if the
+ * caller went away first. The connection is stored in [opened] as soon as it exists, before the first check of
+ * [keepReading], so a cancellation that arrives from then on can disconnect it.
+ */
+private fun readResponse(
+    openConnection: () -> HttpURLConnection,
+    opened: AtomicReference<HttpURLConnection?>,
+    keepReading: () -> Boolean,
+): String {
+    if (!keepReading()) return ""
+    val connection = openConnection().also { opened.set(it) }
+    // `disconnect()` does nothing until the connection is established, so a cancellation that arrives while
+    // connecting is missed. Connecting first and checking again skips sending a request nobody waits for.
+    if (keepReading()) connection.connect()
+    return if (keepReading()) connection.inputStream.use { it.readTextWhile(keepReading) } else ""
 }
 
 /**
