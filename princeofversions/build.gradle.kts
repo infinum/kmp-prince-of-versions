@@ -1,4 +1,6 @@
+import org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
 import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 
 plugins {
@@ -40,6 +42,18 @@ kotlin {
     }
 
     jvm()
+
+    // Shares `java.net` code between the JVM and Android targets in `jvmAndAndroidMain`.
+    @OptIn(ExperimentalKotlinGradlePluginApi::class)
+    applyDefaultHierarchyTemplate {
+        common {
+            group("jvmAndAndroid") {
+                withJvm()
+                // `withAndroidTarget()` does not match the Android KMP library plugin's target.
+                withCompilations { it.platformType == KotlinPlatformType.androidJvm }
+            }
+        }
+    }
 
     sourceSets {
         androidMain.dependencies {
@@ -98,6 +112,7 @@ detekt {
             "src/androidMain/kotlin",
             "src/commonMain/kotlin",
             "src/iosMain/kotlin",
+            "src/jvmAndAndroidMain/kotlin",
             "src/jvmMain/kotlin"
         )
     )

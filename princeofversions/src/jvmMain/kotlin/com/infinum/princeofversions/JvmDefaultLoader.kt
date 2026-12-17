@@ -30,28 +30,32 @@ internal class JvmDefaultLoader(
     private val networkTimeoutMilliseconds = networkTimeout.inWholeMilliseconds.toInt()
 
     @Throws(IOException::class)
-    override suspend fun load(): String {
+    override suspend fun load(): String =
+        // Nothing runs on the caller's thread, which may be the main thread: `readTextAndDisconnect` builds the
+        // connection and reads from it on the HTTP dispatcher, and the caller only suspends, so it can be
+        // cancelled at any time, even while the load waits for a free slot.
+        readTextAndDisconnect { openConnection() }
+
+    /**
+     * Creates and configures the connection. It is only opened by the read, which also disconnects it.
+     */
+    private fun openConnection(): HttpURLConnection {
         val connection = URI(url).toURL().openConnection() as HttpURLConnection
-        try {
-            headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
+        headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
 
-            // Apply Basic Authentication if credentials are provided. Applied after custom headers,
-            // so credentials take precedence over an `Authorization` entry.
-            if (username != null && password != null) {
-                val credentials = "$username:$password"
-                val basicAuth = "Basic ${
-                    Base64.encode(credentials.encodeToByteArray())
-                }"
-                connection.setRequestProperty("Authorization", basicAuth)
-            }
-
-            connection.connectTimeout = networkTimeoutMilliseconds
-            connection.readTimeout = networkTimeoutMilliseconds
-
-            return connection.inputStream.bufferedReader().use { it.readText() }
-        } finally {
-            connection.disconnect()
+        // Apply Basic Authentication if credentials are provided. Applied after custom headers,
+        // so credentials take precedence over an `Authorization` entry.
+        if (username != null && password != null) {
+            val credentials = "$username:$password"
+            val basicAuth = "Basic ${
+                Base64.encode(credentials.encodeToByteArray())
+            }"
+            connection.setRequestProperty("Authorization", basicAuth)
         }
+
+        connection.connectTimeout = networkTimeoutMilliseconds
+        connection.readTimeout = networkTimeoutMilliseconds
+        return connection
     }
 }
 

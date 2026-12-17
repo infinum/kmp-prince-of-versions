@@ -30,28 +30,28 @@ internal class AndroidDefaultLoader(
     private val networkTimeoutMilliseconds = networkTimeout.inWholeMilliseconds.toInt()
 
     @Throws(IoException::class)
-    override suspend fun load(): String {
-        try {
-            val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = networkTimeoutMilliseconds
-                readTimeout = networkTimeoutMilliseconds
+    override suspend fun load(): String = try {
+        // Nothing runs on the caller's thread, which may be the main thread: `readTextAndDisconnect` builds the
+        // connection and reads from it on the HTTP dispatcher, and the caller only suspends, so it can be
+        // cancelled at any time, even while the load waits for a free slot.
+        readTextAndDisconnect { openConnection() }
+    } catch (e: IOException) {
+        throw IoException(message = e.message, cause = e)
+    }
 
-                headers.forEach { (name, value) -> setRequestProperty(name, value) }
+    /**
+     * Creates and configures the connection. It is only opened by the read, which also disconnects it.
+     */
+    private fun openConnection(): HttpURLConnection = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = networkTimeoutMilliseconds
+        readTimeout = networkTimeoutMilliseconds
 
-                // Applied after custom headers, so credentials take precedence over an `Authorization` entry.
-                if (username != null && password != null) {
-                    val auth = Base64.encode("$username:$password".encodeToByteArray())
-                    setRequestProperty("Authorization", "Basic $auth")
-                }
-            }
+        headers.forEach { (name, value) -> setRequestProperty(name, value) }
 
-            try {
-                return connection.inputStream.bufferedReader().use { it.readText() }
-            } finally {
-                connection.disconnect()
-            }
-        } catch (e: IOException) {
-            throw IoException(message = e.message, cause = e)
+        // Applied after custom headers, so credentials take precedence over an `Authorization` entry.
+        if (username != null && password != null) {
+            val auth = Base64.encode("$username:$password".encodeToByteArray())
+            setRequestProperty("Authorization", "Basic $auth")
         }
     }
 }
