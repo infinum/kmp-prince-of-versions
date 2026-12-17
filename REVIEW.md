@@ -57,7 +57,7 @@ These describe native Android and native iOS, and KMP must match them. Treat a c
 
 - A requirement key with no registered checker fails that entry. It isn't skipped.
 - A checker that throws counts as "not satisfied". It doesn't fail the whole check.
-- `required_os_version` is checked against the device OS version by default.
+- On Android and iOS, `required_os_version` is checked against the device OS version by default. JVM has no native counterpart; its default checker is `required_jvm_version`.
 - A requirement whose value is JSON `null` is dropped, as in native Android.
 - When no entry satisfies its requirements, the check fails with `RequirementsNotSatisfiedException`, which carries the root metadata.
 
@@ -67,7 +67,7 @@ These describe native Android and native iOS, and KMP must match them. Treat a c
 - Optional when `last_version_available` > installed version, and either the frequency is `ALWAYS` or that version wasn't already notified.
 - An optional update that was already notified with `ONCE` returns no update, with the update's version.
 - Both versions missing is a configuration error, not "no update".
-- The notified version is saved when an optional update is reported. Native Android also saves it on a mandatory update.
+- The update's version is saved whenever a mandatory or optional update is reported, as in native Android (`CheckForUpdatesUseCase`).
 
 **Versions**
 
@@ -138,7 +138,7 @@ For changed logic, walk through these inputs and say which ones the PR handles o
 - **Storage:** first run with nothing saved; a value saved by an older version or by native; a corrupt store; concurrent checks writing at the same time.
 - **Network (default loaders):** non-2xx status; redirect; empty body; timeout, with its unit checked end to end from the public parameter to the platform API; headers and basic auth together; non-HTTP URL; cancellation during a slow response.
 - **Coroutines:**
-  - A `suspend` function must not do blocking I/O on the caller's thread. Use `withContext(Dispatchers.IO)` on Android and JVM, so a call from the main thread doesn't throw `NetworkOnMainThreadException` or freeze the UI.
+  - A `suspend` function must not do blocking I/O on the caller's thread. Use `withContext(Dispatchers.IO)` on Android and JVM, so a call from the main thread doesn't throw `NetworkOnMainThreadException` or freeze the UI. The default loaders break this today (see "Known gaps").
   - Cancellation must stop the work. A blocking `HttpURLConnection` read ignores interrupts, so it has to be closed.
   - Never swallow `CancellationException`. That includes `catch (e: Exception)`, `catch (e: Throwable)`, `runCatching` around suspend calls, and `catch (e: IllegalStateException)`. Report a cancellation as cancellation, not as `IoException`.
   - Don't hard-code `Dispatchers.Main`. It isn't available in JVM tests or every desktop setup.
@@ -192,6 +192,8 @@ For changed logic, walk through these inputs and say which ones the PR handles o
 - detekt doesn't lint tests or samples.
 - Android and JVM have no shared config-error type (see "Errors" in section 3).
 - The JVM default loader throws a raw `java.io.IOException` for network failures, not `IoException` like Android and iOS. README.md's "Network errors are thrown as `IoException` across all platforms" is wrong for JVM. Don't flag it in an unrelated PR. A PR that wraps it changes the JVM exception contract and must update `JvmPrinceOfVersionsTest`.
+- `AndroidDefaultLoader` and `JvmDefaultLoader` run `HttpURLConnection` on the caller's thread, with no `withContext`, so an Android call from the main thread throws `NetworkOnMainThreadException`. PR #70 fixes this. Until it merges, don't flag it in an unrelated PR, but do flag new blocking I/O.
+- `meta` values that are JSON `null` differ by platform. Android keeps them as `null` entries (`AndroidConfigurationParser.jsonObjectToMap`). JVM and iOS drop them. Don't flag it in an unrelated PR. A PR that changes one parser's handling should align all three.
 
 ### Current divergences from native
 
@@ -199,4 +201,4 @@ For changed logic, walk through these inputs and say which ones the PR handles o
 
 - iOS selects the root key by whether it is present and not `NSNull`, not by whether it decodes (`IosConfigurationParser.parseRoot`, `hasNonNull`). A value of the wrong type counts as present, so `{"ios2": "x", "ios": [...]}` fails instead of using `ios`. Native iOS ignores a key that doesn't decode.
 - iOS saved notification state isn't migrated from native. `IosStorage` reads only `last_notified_version`, not the native per-version keys.
-- iOS: `checkForUpdatesFromUrl` takes `networkTimeout: Duration`, which Swift sees as a bit-encoded `Int64` (see "What Swift and Objective-C see").
+- iOS: `checkForUpdatesFromUrl` takes `networkTimeout: Duration`, which Swift sees as a bit-encoded `Int64` (see "What Swift and Objective-C see"). `docs/IOS_MIGRATION_GUIDE.md` and the iOS sample (`iosApp/iosApp/Constants.swift`) pass milliseconds, so their timeouts are wrong too. PR #68 fixes this by taking seconds.
