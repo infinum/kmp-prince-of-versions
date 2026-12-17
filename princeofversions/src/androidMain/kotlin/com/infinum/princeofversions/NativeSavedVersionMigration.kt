@@ -9,12 +9,15 @@ import androidx.datastore.preferences.core.Preferences
  * Name of the SharedPreferences file in which the native library (4.x) saved the last notified version.
  *
  * Kept here, apart from the DataStore names in `AndroidStorage.kt`, because the native library fixes it and it must
- * never change. Deleting the migration deletes it too.
+ * never change. It is persisted on devices: changing it makes the migration miss every saved version. Deleting the
+ * migration deletes it too.
  */
 private const val NATIVE_PREFERENCES_FILE_NAME = "co.infinum.princeofversions.PREF_FILE"
 
 /**
  * Key under which the native library (4.x) saved the last notified version, in [NATIVE_PREFERENCES_FILE_NAME].
+ *
+ * Persisted on devices, like the file name: changing it makes the migration miss every saved version.
  */
 private const val NATIVE_LAST_NOTIFIED_VERSION_KEY = "PrinceOfVersions_LastNotifiedUpdate"
 
@@ -40,7 +43,8 @@ internal fun nativeSavedVersionMigrations(
  * Imports the last notified version saved by the native Android library (4.x) into DataStore.
  *
  * The native library kept it as a String (`String.valueOf(version)`, so possibly the literal `"null"`) in the
- * SharedPreferences file [NATIVE_PREFERENCES_FILE_NAME], under [NATIVE_LAST_NOTIFIED_VERSION_KEY]. DataStore stores it as a Long.
+ * SharedPreferences file [NATIVE_PREFERENCES_FILE_NAME], under [NATIVE_LAST_NOTIFIED_VERSION_KEY]. DataStore
+ * stores it as a Long.
  *
  * The migration never throws. A failing migration would make every DataStore read fail, and with it every
  * update check, so anything unreadable (a failing provider, an unexpected type, a value that is not a number)

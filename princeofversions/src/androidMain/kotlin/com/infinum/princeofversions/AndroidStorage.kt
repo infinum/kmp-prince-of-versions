@@ -17,6 +17,8 @@ private const val FILE_NAME = "co.infinum.princeofversions.PREF_FILE"
 
 /**
  * Defines the key for storing the last notified version code in DataStore.
+ *
+ * Persisted: changing the name loses the saved version of apps that already use this library.
  */
 internal val LAST_NOTIFIED_VERSION_KEY = longPreferencesKey("PrinceOfVersions_LastNotifiedUpdate")
 

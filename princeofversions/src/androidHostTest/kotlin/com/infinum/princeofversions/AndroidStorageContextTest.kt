@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
@@ -16,11 +17,22 @@ import org.junit.rules.TemporaryFolder
  * fake [Context] that provides only what the delegate uses: the application context, the files directory, and the
  * native SharedPreferences.
  *
- * File names, the key, and the mode are written out here instead of taken from the production constants, so a
- * change to any of them fails this test. They must stay what the native library (4.x) used.
+ * File names, keys, and the mode are written out here instead of taken from the production constants, so a
+ * change to any of them fails this test. The native file name, key and mode must stay what the native library (4.x)
+ * used. The DataStore file name and key are persisted by apps that already use this library.
  *
- * The delegate creates one DataStore per process and keeps it, so all checks are in one test, and no other test
- * may call `AndroidStorage(context)`.
+ * Persistence is shown by the bytes of the DataStore file: they change from the corrupt content and hold the key
+ * name. The read through `AndroidStorage(context)` after the save is not evidence of that, because the delegate
+ * returns its cached DataStore.
+ *
+ * Constraints:
+ * - The delegate creates one DataStore per JVM process and keeps it, and the DataStore holds its file for as long
+ *   as it lives. This test is therefore the only one that may use `AndroidStorage(context)` or the delegate, and it
+ *   has to be a single test. A second user in the same JVM would get the cached DataStore of this test, whose
+ *   files are gone.
+ * - [FakeContext] implements only the [Context] methods the delegate and DataStore call today (application
+ *   context, files directory, `getSharedPreferences`). A DataStore or AndroidX upgrade that calls another method
+ *   fails here with a NullPointerException from the wrapper, not with an assertion, and the fake has to grow.
  */
 class AndroidStorageContextTest {
 
@@ -53,10 +65,18 @@ class AndroidStorageContextTest {
 
             storage.saveVersion(100L)
 
+            // Same cached DataStore as above, so this only checks that the saved value is readable, not that it
+            // was persisted. The file checks below are what show that.
             assertEquals(100L, AndroidStorage(context).getLastSavedVersion())
+            val savedBytes = dataStoreFile.readBytes()
             assertFalse(
-                dataStoreFile.readBytes().contentEquals(corruptBytes),
+                savedBytes.contentEquals(corruptBytes),
                 "The saved version should be written to the DataStore file the native file name maps to",
+            )
+            // Preferences are serialized as protobuf with the key name as plain UTF-8, so it can be found in the bytes.
+            assertTrue(
+                String(savedBytes, Charsets.ISO_8859_1).contains("PrinceOfVersions_LastNotifiedUpdate"),
+                "The version should be stored in DataStore under the key name that apps already persist",
             )
             assertEquals(
                 listOf("co.infinum.princeofversions.PREF_FILE.preferences_pb"),
