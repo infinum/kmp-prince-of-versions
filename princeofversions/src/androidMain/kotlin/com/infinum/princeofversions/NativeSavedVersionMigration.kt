@@ -1,8 +1,31 @@
 package com.infinum.princeofversions
 
+import android.content.Context
 import android.content.SharedPreferences
 import androidx.datastore.core.DataMigration
 import androidx.datastore.preferences.core.Preferences
+
+/**
+ * Name of the SharedPreferences file in which the native library (4.x) saved the last notified version.
+ *
+ * Kept here, apart from the DataStore names in `AndroidStorage.kt`, because the native library fixes it and it must
+ * never change. Deleting the migration deletes it too.
+ */
+private const val NATIVE_PREFERENCES_FILE_NAME = "co.infinum.princeofversions.PREF_FILE"
+
+/**
+ * Key under which the native library (4.x) saved the last notified version, in [NATIVE_PREFERENCES_FILE_NAME].
+ */
+private const val NATIVE_LAST_NOTIFIED_VERSION_KEY = "PrinceOfVersions_LastNotifiedUpdate"
+
+/**
+ * The migrations applied to the DataStore that holds the last notified version, reading the native library's
+ * SharedPreferences file through [context].
+ */
+internal fun nativeSavedVersionMigrations(context: Context): List<DataMigration<Preferences>> =
+    nativeSavedVersionMigrations {
+        context.getSharedPreferences(NATIVE_PREFERENCES_FILE_NAME, Context.MODE_PRIVATE)
+    }
 
 /**
  * The migrations applied to the DataStore that holds the last notified version.
@@ -17,7 +40,7 @@ internal fun nativeSavedVersionMigrations(
  * Imports the last notified version saved by the native Android library (4.x) into DataStore.
  *
  * The native library kept it as a String (`String.valueOf(version)`, so possibly the literal `"null"`) in the
- * SharedPreferences file [FILE_NAME], under the same key that DataStore uses here as a Long.
+ * SharedPreferences file [NATIVE_PREFERENCES_FILE_NAME], under [NATIVE_LAST_NOTIFIED_VERSION_KEY]. DataStore stores it as a Long.
  *
  * The migration never throws. A failing migration would make every DataStore read fail, and with it every
  * update check, so anything unreadable (a failing provider, an unexpected type, a value that is not a number)
@@ -54,7 +77,7 @@ internal class NativeSavedVersionMigration(
     private fun readNativeVersion(): Long? = try {
         // Read the raw value: getString would throw ClassCastException if the type is not a String. The native
         // library only wrote Strings, but Int and Long cost nothing to accept if an app wrote the key itself.
-        when (val value = sharedPreferencesProvider().all[LAST_NOTIFIED_VERSION_KEY_NAME]) {
+        when (val value = sharedPreferencesProvider().all[NATIVE_LAST_NOTIFIED_VERSION_KEY]) {
             is String -> value.toLongOrNull()
             is Int -> value.toLong()
             is Long -> value

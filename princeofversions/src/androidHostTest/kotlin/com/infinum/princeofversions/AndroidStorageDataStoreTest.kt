@@ -46,7 +46,7 @@ class AndroidStorageDataStoreTest {
      */
     private fun newDataStore(file: File, scope: CoroutineScope, nativeValue: Any?): DataStore<Preferences> {
         val prefs = FakeSharedPreferences(
-            if (nativeValue == null) emptyMap() else mapOf(LAST_NOTIFIED_VERSION_KEY_NAME to nativeValue),
+            if (nativeValue == null) emptyMap() else mapOf("PrinceOfVersions_LastNotifiedUpdate" to nativeValue),
         )
         return PreferenceDataStoreFactory.create(
             corruptionHandler = preferencesCorruptionHandler,
@@ -56,7 +56,7 @@ class AndroidStorageDataStoreTest {
         )
     }
 
-    private fun tempFile() = File(temporaryFolder.newFolder(), "$FILE_NAME.preferences_pb")
+    private fun tempFile() = File(temporaryFolder.newFolder(), "test.preferences_pb")
 
     @After
     fun tearDown() = runBlocking {

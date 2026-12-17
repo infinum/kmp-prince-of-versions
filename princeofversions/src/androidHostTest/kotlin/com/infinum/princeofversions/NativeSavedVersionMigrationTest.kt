@@ -24,7 +24,8 @@ class NativeSavedVersionMigrationTest {
         return NativeSavedVersionMigration { prefs } to prefs
     }
 
-    private fun nativeValue(value: Any?) = LAST_NOTIFIED_VERSION_KEY_NAME to value
+    // Written out, not taken from production code, so renaming the production key fails these tests.
+    private fun nativeValue(value: Any?) = "PrinceOfVersions_LastNotifiedUpdate" to value
 
     @Test
     fun `native String value is imported as Long`() = runTest {
@@ -106,7 +107,7 @@ class NativeSavedVersionMigrationTest {
         migration.migrate(emptyPreferences())
         migration.cleanUp()
 
-        assertEquals("42", prefs.all[LAST_NOTIFIED_VERSION_KEY_NAME])
+        assertEquals("42", prefs.all["PrinceOfVersions_LastNotifiedUpdate"])
         assertEquals(0, prefs.editCount)
     }
 
